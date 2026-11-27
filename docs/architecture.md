@@ -185,8 +185,8 @@ Target runtime identifiers for the client: `linux-x64`, `linux-arm64`, `osx-arm6
 | Client config dir (`known_hosts`, `sessions.json`) | `$XDG_CONFIG_HOME/sshpoc` or `~/.config/sshpoc` | `~/.config/sshpoc` | `%APPDATA%\sshpoc` |
 | Private key and `sessions.json` permissions | Key files: refuse if group/other readable (like OpenSSH). `sessions.json`: written with mode 0600 | Same | Skipped (the profile directory's ACLs apply) |
 | Crypto backend under .NET | OpenSSL | Apple Security / CryptoKit | CNG |
-| TLS | 1.3 | Depends on .NET version; may be 1.2 only. Verify in phase 0 | 1.3 |
-| `ChaCha20Poly1305.IsSupported` | Yes (OpenSSL) | Check | Recent Windows only |
+| TLS (measured in CI, .NET 10) | 1.3 | **1.2** (`ECDHE-ECDSA-AES256-GCM`) | 1.3 |
+| `ChaCha20Poly1305.IsSupported` (measured in CI) | Yes | Yes | Yes (Windows 11 / Server 2025 runners) |
 
 Consequences:
 - The agent client hides the transport behind `IAgentTransport`, with a Unix socket and

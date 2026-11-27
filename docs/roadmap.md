@@ -23,7 +23,7 @@ The server isn't held to these rules (see architecture D9).
 - [x] `IsAotCompatible=true` on `SshAuth.Core` and `SshAuth.Agent`; `PublishAot=true` and `InvariantGlobalization=true` on `SshAuth.Client`. `TreatWarningsAsErrors` also flows into the AOT compiler, so any AOT warning fails the publish
 - [x] Test framework: xUnit v3 on Microsoft.Testing.Platform (required by `dotnet test` on the .NET 10 SDK; opted in through `global.json`)
 - [x] Ed25519 and X25519 decision: **BouncyCastle** (see D7). `CryptoSelfTest` in Core checks every primitive, from the unit tests and from `sshpoc selftest` in the AOT binary
-- [ ] Check which TLS version the client negotiates on macOS. `sshpoc probe-tls` exists and CI runs it on every OS; read the result from the first CI run. On Linux it's TLS 1.3 (`TLS_AES_256_GCM_SHA384`)
+- [x] TLS version per platform, measured by `sshpoc probe-tls` in CI (run 46079135949): **TLS 1.3** (`TLS_AES_256_GCM_SHA384`) on linux-x64/arm64 and win-x64/arm64; **TLS 1.2** (`TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384`) on osx-arm64. The macOS probe ran against a server also on macOS, so it doesn't show which side capped it. That's fine either way, because the design only needs TLS 1.2 (architecture D4)
 - [x] CI matrix (`.github/workflows/ci.yml`): the client is tested, AOT-published and smoke-tested on linux-x64/arm64, osx-arm64, win-x64/arm64; osx-x64 is cross-compiled and not run. The server builds and runs all tests on Linux
 - [x] `.gitattributes`: `tests/vectors/** binary`, `*.sh text eol=lf`
 - [x] `.gitignore`: `**/config/*_key`, `**/config/*.pfx`, `artifacts/`
@@ -32,8 +32,10 @@ The server isn't held to these rules (see architecture D9).
 **Done when:** `dotnet build` and `dotnet test` pass, and an AOT-published client
 hello-world runs on all three OSes in CI.
 
-Status: done locally on linux-x64 (4/4 tests, zero AOT warnings, 6.7 MB binary). macOS
-and Windows are waiting for the first CI run.
+Status: **done**. CI run 46079135949 passed on all six client targets (tests, zero-warning
+AOT publish, and `selftest` in the native binary on every target except osx-x64, which is
+cross-compiled only) plus the Linux server job. All crypto primitives, including
+ChaCha20-Poly1305, pass on every platform. All runs used .NET 10.0.15.
 
 ---
 
