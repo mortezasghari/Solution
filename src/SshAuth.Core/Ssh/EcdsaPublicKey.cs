@@ -75,8 +75,10 @@ public sealed class EcdsaPublicKey : SshPublicKey
             // Import validates that the point is on the curve; reject now rather than at verify time.
             using var probe = ECDsa.Create(parameters);
         }
-        catch (CryptographicException ex)
+        catch (Exception ex) when (ex is CryptographicException or PlatformNotSupportedException)
         {
+            // Windows CNG reports an off-curve point as PlatformNotSupportedException ("curve ... not
+            // valid for this platform"); OpenSSL and Apple throw CryptographicException.
             throw new SshFormatException($"{curve.Name} public point is not on the curve", ex);
         }
 

@@ -60,7 +60,7 @@ public abstract class SshPublicKey : IEquatable<SshPublicKey>
         {
             return VerifyCore(data, signature);
         }
-        catch (Exception ex) when (ex is SshFormatException or CryptographicException)
+        catch (Exception ex) when (ex is SshFormatException or CryptographicException or PlatformNotSupportedException)
         {
             return false;
         }
