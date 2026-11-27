@@ -2,6 +2,7 @@ using SshAuth.Core.Ssh;
 
 namespace SshAuth.Core.Tests.Ssh;
 
+[Trait("Roadmap", "1.1")]
 public class SshWireTests
 {
     // RFC 4251 §5 mpint examples (non-negative ones).
@@ -60,6 +61,21 @@ public class SshWireTests
     public void Truncated_or_oversized_strings_throw(string wireHex)
     {
         Assert.Throws<SshFormatException>(() => new SshReader(Convert.FromHexString(wireHex)).ReadString());
+    }
+
+    [Fact]
+    public void Utf8_strings_are_length_prefixed_in_bytes_not_chars()
+    {
+        var blob = new SshWriter().WriteUtf8("é✓").ToArray();
+
+        Assert.Equal("00000005c3a9e29c93", Convert.ToHexStringLower(blob));
+        Assert.Equal("é✓", new SshReader(blob).ReadUtf8());
+    }
+
+    [Fact]
+    public void Read_raw_rejects_negative_counts()
+    {
+        Assert.Throws<SshFormatException>(() => new SshReader([1, 2]).ReadRaw(-1));
     }
 
     [Fact]

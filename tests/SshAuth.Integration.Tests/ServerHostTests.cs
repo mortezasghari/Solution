@@ -11,6 +11,7 @@ using SshAuth.Server.Tls;
 namespace SshAuth.Integration.Tests;
 
 /// <summary>Hosts the real server on Kestrel with TLS (not TestServer), because later phases bind to the TLS certificate.</summary>
+[Trait("Roadmap", "0.11")]
 public sealed class ServerHostTests : IAsyncLifetime
 {
     private readonly string _configDir = Directory.CreateTempSubdirectory("sshpoc-test-").FullName;

@@ -1,6 +1,7 @@
 namespace SshAuth.Core.Tests.Vectors;
 
 /// <summary>Guards the vectors themselves, so phase 1 failures point at the code and not at the data.</summary>
+[Trait("Roadmap", "1.7")]
 public class VectorIntegrityTests
 {
     [Fact]
@@ -27,6 +28,7 @@ public class VectorIntegrityTests
     }
 
     [Fact]
+    [Trait("Roadmap", "0.9")]
     public void Messages_are_byte_exact_after_checkout()
     {
         // If git rewrote line endings (e.g. a Windows checkout without the .gitattributes rule),

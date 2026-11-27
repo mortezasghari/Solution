@@ -4,6 +4,8 @@ using SshAuth.Core.Tests.Vectors;
 namespace SshAuth.Core.Tests.Ssh;
 
 /// <summary>Every signature ssh-keygen produced (tests/vectors) must verify, and re-serialize byte-identically.</summary>
+[Trait("Roadmap", "1.6")]
+[Trait("Roadmap", "1.7")]
 public class SshSigVectorTests
 {
     private static (SshSigContainer Container, byte[] Message, SshPublicKey Key, SignatureVector Vector) Load(string path)

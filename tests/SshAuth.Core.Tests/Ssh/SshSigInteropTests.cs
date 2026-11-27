@@ -15,6 +15,8 @@ public sealed class SshSigInteropTests : IDisposable
     public void Dispose() => Directory.Delete(_dir, recursive: true);
 
     [Theory]
+    [Trait("Roadmap", "1.5")]
+    [Trait("Roadmap", "1.6")]
     [MemberData(nameof(TestKey.NameData), MemberType = typeof(TestKey))]
     public async Task Our_signatures_verify_with_ssh_keygen(string keyName)
     {
@@ -42,6 +44,7 @@ public sealed class SshSigInteropTests : IDisposable
     }
 
     [Theory]
+    [Trait("Roadmap", "1.3")]
     [MemberData(nameof(TestKey.NameData), MemberType = typeof(TestKey))]
     public async Task Our_fingerprints_match_ssh_keygen(string keyName)
     {

@@ -7,6 +7,7 @@ namespace SshAuth.Core.Tests.Ssh;
 /// Tampered variants of the ssh-keygen vectors, and hand-built containers, must all fail with the
 /// specific reason from protocol.md §1.3.
 /// </summary>
+[Trait("Roadmap", "1.6")]
 public class SshSigNegativeTests
 {
     private const string Ns = "sshpoc-request-v1";

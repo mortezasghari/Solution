@@ -3,9 +3,12 @@ using SshAuth.Core.Tests.Vectors;
 
 namespace SshAuth.Core.Tests.Ssh;
 
+[Trait("Roadmap", "1.2")]
 public class SshPublicKeyTests
 {
     [Theory]
+    [Trait("Roadmap", "1.3")]
+    [Trait("Roadmap", "1.4")]
     [MemberData(nameof(VectorSet.KeyNames), MemberType = typeof(VectorSet))]
     public void Parses_ssh_keygen_pub_files_with_matching_fingerprint(string name)
     {
@@ -62,6 +65,31 @@ public class SshPublicKeyTests
     }
 
     [Fact]
+    [Trait("Roadmap", "1.3")]
+    public void Fingerprint_is_sha256_of_the_blob_in_unpadded_base64()
+    {
+        var key = SshPublicKey.ParseText(VectorSet.ReadText(VectorSet.Key("ed25519").Public));
+
+        var expected = "SHA256:" + Convert.ToBase64String(System.Security.Cryptography.SHA256.HashData(key.Blob)).TrimEnd('=');
+
+        Assert.Equal(expected, key.Fingerprint);
+        Assert.DoesNotContain('=', key.Fingerprint);
+        Assert.Equal(50, key.Fingerprint.Length); // "SHA256:" + 43 base64 chars
+    }
+
+    [Fact]
+    [Trait("Roadmap", "1.4")]
+    public void Try_parse_succeeds_for_valid_text()
+    {
+        var text = VectorSet.ReadText(VectorSet.Key("ecdsa-p384").Public);
+
+        Assert.True(SshPublicKey.TryParseText(text, out var key, out var comment));
+        Assert.Equal(VectorSet.Key("ecdsa-p384").Fingerprint, key!.Fingerprint);
+        Assert.Equal("test-ecdsa-p384@sshpoc", comment);
+    }
+
+    [Fact]
+    [Trait("Roadmap", "1.4")]
     public void Comment_may_contain_spaces_and_is_optional()
     {
         var parts = VectorSet.ReadText(VectorSet.Key("ed25519").Public).Split(' ');
@@ -90,6 +118,7 @@ public class SshPublicKeyTests
     }
 
     [Theory]
+    [Trait("Roadmap", "1.4")]
     [MemberData(nameof(InvalidText))]
     public void Rejects_invalid_text(string text, string reason)
     {
@@ -141,6 +170,17 @@ public class SshPublicKeyTests
     {
         var ex = Assert.Throws<SshFormatException>(() => SshPublicKey.ParseBlob(Convert.FromHexString(blobHex)));
         Assert.Contains(reason, ex.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("0100000000000000000000000000000000000000000000000000000000000000")] // identity (order 1)
+    [InlineData("ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f")] // order 2
+    [InlineData("0000000000000000000000000000000000000000000000000000000000000080")] // order 4
+    [InlineData("c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a")] // order 8
+    public void Rejects_ed25519_small_order_points(string hex)
+    {
+        // Small-order keys would accept signatures that don't depend on the message's signer.
+        Assert.Throws<SshFormatException>(() => Ed25519PublicKey.FromRaw(Convert.FromHexString(hex)));
     }
 
     [Fact]

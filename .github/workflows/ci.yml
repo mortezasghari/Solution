@@ -53,7 +53,7 @@ jobs:
         if: matrix.run
         run: |
           ./artifacts/${{ matrix.rid }}/sshpoc --version
-          ./artifacts/${{ matrix.rid }}/sshpoc selftest
+          ./artifacts/${{ matrix.rid }}/sshpoc selftest --require-aot
 
       # Answers the roadmap question "which TLS version does the client negotiate on this OS?".
       # Informational only: the server isn't required to run on every OS.
@@ -61,12 +61,21 @@ jobs:
         if: matrix.run
         continue-on-error: true
         run: |
-          dotnet run --project src/SshAuth.Server -- --Urls https://127.0.0.1:5001 > server.log 2>&1 &
+          dotnet run --project src/SshAuth.Server -- --Urls https://127.0.0.1:5001 > "$RUNNER_TEMP/server.log" 2>&1 &
           for i in $(seq 1 60); do
             curl -skf https://127.0.0.1:5001/health > /dev/null && break
             sleep 1
           done
           ./artifacts/${{ matrix.rid }}/sshpoc probe-tls 127.0.0.1:5001 | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # Roadmap 0.10: the server generated config/tls.pfx above; it and the publish output must be ignored.
+      - name: Generated secrets are git-ignored
+        if: matrix.run
+        run: |
+          test -f src/SshAuth.Server/config/tls.pfx || { echo "server didn't create config/tls.pfx"; exit 1; }
+          git check-ignore -q src/SshAuth.Server/config/tls.pfx
+          dirty="$(git status --porcelain)"
+          if [ -n "$dirty" ]; then echo "untracked or modified files after build/run:"; echo "$dirty"; exit 1; fi
 
       - uses: actions/upload-artifact@v4
         with:

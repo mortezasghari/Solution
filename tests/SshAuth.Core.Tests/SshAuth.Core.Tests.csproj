@@ -11,6 +11,8 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\SshAuth.Core\SshAuth.Core.csproj" />
+    <!-- Referenced so roadmap 0.4 can check its AOT metadata; phase 2 tests live here too. -->
+    <ProjectReference Include="..\..\src\SshAuth.Agent\SshAuth.Agent.csproj" />
   </ItemGroup>
   <ItemGroup>
     <!-- ssh-keygen test vectors (tests/vectors/README.md), copied next to the test binary. -->
