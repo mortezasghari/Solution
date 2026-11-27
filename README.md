@@ -1,0 +1,26 @@
+# SSH-key authenticated client/server (proof of concept)
+
+A terminal client and an ASP.NET Core server that authenticate with **SSH key pairs**,
+without using the SSH protocol itself.
+
+- **Client identity:** every HTTP request is signed with the user's SSH private key (via
+  `ssh-agent` or a key file). The server checks it against an `authorized_keys` file.
+- **Server identity:** the server has its own SSH host key. The client pins it in a
+  `known_hosts` file the first time it connects (trust on first use).
+- **Two-way communication:** a SignalR hub. The connection is authenticated once, at the
+  WebSocket upgrade, and then reused.
+- **Transport:** TLS 1.3 for everything. Signatures are tied to the TLS certificate so a
+  captured signature can't be relayed. There's an optional end-to-end encryption layer
+  on the hub as a learning exercise.
+
+## Documentation
+
+| Document | Contents |
+|---|---|
+| [docs/architecture.md](docs/architecture.md) | Goals, threat model, components, design decisions |
+| [docs/protocol.md](docs/protocol.md) | Wire formats: SSHSIG, request signing, host proof, hub auth, E2E handshake |
+| [docs/roadmap.md](docs/roadmap.md) | Phased implementation steps with acceptance criteria |
+
+## Status
+
+Planning. See [docs/roadmap.md](docs/roadmap.md).

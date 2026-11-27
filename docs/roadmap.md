@@ -1,0 +1,119 @@
+# Roadmap
+
+Each phase ends in a working, tested state. See [protocol.md](protocol.md) for the wire
+formats referenced as §n.
+
+---
+
+## Phase 0: Scaffold
+
+- [ ] Projects as in [architecture.md § Solution layout](architecture.md#solution-layout), added to `Solution.slnx`
+- [ ] `Directory.Build.props`: `net10.0`, `Nullable=enable`, `TreatWarningsAsErrors`, `ImplicitUsings`
+- [ ] `Directory.Packages.props` (central package management)
+- [ ] Choose a test framework (xUnit v3) and add a CI-style `dotnet test` script
+- [ ] Decide on Ed25519 and X25519: native support in the framework, or NSec (D7)
+- [ ] `.gitignore`: add `tests/vectors/out/` and `config/*_key`
+
+**Done when:** `dotnet build` and `dotnet test` pass with empty projects.
+
+---
+
+## Phase 1: Core crypto (`SshAuth.Core`)
+
+- [ ] `SshWireReader` / `SshWireWriter` (uint32, string, mpint, byte[])
+- [ ] `SshPublicKey`: parse and serialize the blob and text form for Ed25519, ECDSA P-256/384/521 and RSA (§1.1)
+- [ ] Fingerprint `SHA256:…` (§1.1)
+- [ ] `AuthorizedKeysParser`: `type base64 comment`. Reject lines with options for now
+- [ ] `SshSignature`: parse and verify the signature blob per key type (§1.2), with ECDSA DER/P1363 conversion
+- [ ] `SshSig`: build the signed data, parse and serialize the container, verify with the rules in §1.3
+- [ ] `tests/vectors/generate.sh`: creates keys of each type with `ssh-keygen`, signs fixed messages with `ssh-keygen -Y sign -n <ns>`, and writes the outputs
+- [ ] Tests: every vector verifies; wrong namespace, wrong key, flipped byte, SHA-1 RSA and a substituted embedded key all fail; fingerprints match `ssh-keygen -lf`
+
+**Done when:** all key types verify `ssh-keygen` signatures and reject every tampered case.
+
+---
+
+## Phase 2: Signers (`SshAuth.Agent`)
+
+- [ ] `ISshSigner { SshPublicKey PublicKey; ValueTask<byte[]> SignAsync(ReadOnlyMemory<byte> data) }`
+- [ ] `SshSigSigner`: wraps an `ISshSigner` and outputs an SSHSIG container for a namespace and message
+- [ ] `AgentClient`: list identities and sign over `$SSH_AUTH_SOCK` (§2), with the RSA SHA-512 flag
+- [ ] `FileKeySigner`: unencrypted `openssh-key-v1` Ed25519 first, then ECDSA and RSA
+- [ ] Tests: signatures produced by us verify with `ssh-keygen -Y verify` (an `allowed_signers` file is generated in the test). Agent tests run against a throwaway `ssh-agent -D -a <sock>` started by the test
+
+**Done when:** `ssh-keygen` verifies our signatures from both the agent and the key file.
+
+---
+
+## Phase 3: Signed REST requests
+
+- [ ] `CanonicalRequest` builder (§3.1) in Core, shared by client and server
+- [ ] Server: `AuthorizedKeysStore` (loads the file, exposes lookup by fingerprint)
+- [ ] Server: `SshSigAuthenticationHandler`, steps 1, 2, 6 and 7 of §3.3
+- [ ] Server endpoints: `GET /whoami` (returns the principal's claims), `POST /echo`
+- [ ] Client: `SshSigHandler : DelegatingHandler` that signs each outgoing request (§3.2)
+- [ ] Client CLI: `whoami`, `post <text>`, `keys` (lists agent identities)
+- [ ] Temporarily, `tls-cert-sha256` is read from the client validation callback without pinning
+
+**Done when:** `sshpoc whoami` prints the key comment and fingerprint; an unknown key gets `401`.
+
+---
+
+## Phase 4: Hardening request auth
+
+- [ ] Timestamp window (§3.3 step 3)
+- [ ] `NonceCache` with insert-if-absent semantics (§3.3 step 4)
+- [ ] Body hashing with a buffering limit (step 5), and the raw target from `IHttpRequestFeature`
+- [ ] Generic `401` responses with server-side reason logging
+- [ ] `FileSystemWatcher` reload for `authorized_keys`
+- [ ] Integration tests on real Kestrel with TLS: replayed request, stale ts, modified body, modified query, wrong host, wrong cert hash, removed key → all `401`
+
+**Done when:** every negative test fails closed and the positive path still works.
+
+---
+
+## Phase 5: Server identity and certificate pinning
+
+- [ ] Server host key: load `ssh_host_ed25519_key`, or generate one on first run
+- [ ] `POST /.well-known/sshpoc/host-proof` (§4)
+- [ ] Client `KnownHostsStore`: TOFU prompt, match, and loud failure on a mismatch
+- [ ] Client certificate pinning: after the proof, accept only the proven cert hash
+- [ ] Works with the self-signed dev certificate (no `dotnet dev-certs` trust needed)
+- [ ] Tests: first connect stores the key; changed host key aborts; changed TLS cert with the same host key re-proves; changed cert with no valid proof aborts
+
+**Done when:** the client trusts the server only through its pinned SSH host key.
+
+---
+
+## Phase 6: Two-way hub
+
+- [ ] SignalR hub at `/hub`, `[Authorize]`, with the methods in §5
+- [ ] Client `HubConnection`: WebSockets only, `SkipNegotiation`, signed upgrade, cert pin
+- [ ] Automatic reconnect that signs again on each attempt
+- [ ] `ConnectionRegistry` and abort on key removal
+- [ ] Client CLI: `chat` (interactive broadcast), `ticks <n>`, `upload <file>`
+- [ ] Tests: unauthenticated upgrade rejected; reused upgrade signature rejected; removing a key ends its live connection within a few seconds
+
+**Done when:** two clients with different keys chat through the hub, and revoking one disconnects it.
+
+---
+
+## Phase 7 (optional): Hub end-to-end encryption
+
+- [ ] Handshake messages and transcript (§6)
+- [ ] HKDF key schedule and AEAD framing with strict sequence numbers
+- [ ] `chat --e2e` mode
+- [ ] Tests: tampered frame, reordered frame, replayed frame and wrong transcript signature all close the connection
+
+**Done when:** hub payloads are opaque even to code that can read the plaintext WebSocket frames inside TLS.
+
+---
+
+## Phase 8 (ideas, unscheduled)
+
+- OpenSSH user certificates: trust a CA key (`cert-authority` in `authorized_keys`) instead of each user key
+- `authorized_keys` options (`from=`, `expiry-time=`)
+- FIDO keys (`sk-ssh-ed25519@openssh.com`), which have different signed data and need a touch per signature
+- Alignment with RFC 9421 HTTP Message Signatures
+- In-band challenge-response hub auth as an alternative to the signed upgrade (comparison)
+- Signature verification cache or a short-lived session token to compare performance against per-request signing
