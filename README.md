@@ -3,8 +3,12 @@
 A terminal client and an ASP.NET Core server that authenticate with **SSH key pairs**,
 without using the SSH protocol itself.
 
-- **Client identity:** every HTTP request is signed with the user's SSH private key (via
-  `ssh-agent` or a key file). The server checks it against an `authorized_keys` file.
+- **Accounts:** works like an SSH server. Create an account with a username and password
+  (ASP.NET Core Identity), add your SSH public keys to it, then optionally turn password
+  login off for that account.
+- **Client identity:** every SSH-key request is signed with the user's private key (via
+  `ssh-agent` or a key file) and checked against the keys on the account. Password logins
+  get a short-lived Identity bearer token.
 - **Server identity:** the server has its own SSH host key. The client pins it in a
   `known_hosts` file the first time it connects (trust on first use).
 - **Two-way communication:** a SignalR hub. The connection is authenticated once, at the

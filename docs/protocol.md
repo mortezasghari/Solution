@@ -57,7 +57,7 @@ wrapper.
 1. Magic, version and namespace match exactly what's expected for the purpose.
 2. `hash_algorithm` is `sha256` or `sha512`.
 3. The `publickey` in the container is byte-for-byte equal to the trusted key (from
-   `authorized_keys` or `known_hosts`). Never trust the embedded key on its own.
+   the account's `SshKeys` rows or `known_hosts`). Never trust the embedded key on its own.
 4. The algorithm is allowed for the key type, with no SHA-1 RSA.
 5. The signature verifies over the reconstructed signed data.
 
@@ -122,15 +122,16 @@ Authorization: SshSig keyid="SHA256:…", ts="1764280000", nonce="…", sig="<ba
 ### 3.3 Server validation order
 
 1. Parse the header. If it's malformed, return `401`.
-2. Look up `keyid` in the AuthorizedKeysStore. If unknown, return `401`.
+2. Look up `keyid` in the `SshKeys` table (`ISshKeyStore`, architecture D11). If it's
+   unknown, or the server-wide switches don't allow the account to sign in, return `401`.
 3. Check `|now - ts| ≤ ClockSkew`. If outside, return `401`.
 4. Check the nonce is unseen, then insert it into the cache with expiry `2 × ClockSkew`.
    If seen, return `401`.
 5. Buffer and hash the body (`EnableBuffering`, up to `MaxBodyBytesForSigning`). If too
    large, return `413`.
 6. Rebuild the canonical request and verify SSHSIG (§1.3). If invalid, return `401`.
-7. Build the principal: `NameIdentifier` = fingerprint, `Name` = key comment,
-   `ssh_key_type` = type.
+7. Build the principal with the claims in architecture D12: account id, username,
+   `amr=sshkey` and `ssh_key_fingerprint`.
 
 Every failure returns `401` with `WWW-Authenticate: SshSig` and no reason in the response.
 The reason is logged on the server only.
@@ -178,14 +179,17 @@ The host-proof endpoint doesn't need authentication.
 ## 5. Hub authentication
 
 - Endpoint `/hub`, SignalR, WebSockets transport only, `SkipNegotiation = true`.
-- The WebSocket upgrade (`GET /hub` + query) is signed exactly as in §3. The client sets
-  the header in `HttpConnectionOptions.WebSocketConfiguration`, which runs on each connect
-  and reconnect, so every attempt gets a fresh ts and nonce.
+- The WebSocket upgrade (`GET /hub` + query) is authenticated like any request (§3 or §7).
+  The client sets the `Authorization` header in `HttpConnectionOptions.WebSocketConfiguration`,
+  which runs on each connect and reconnect. A signed upgrade therefore gets a fresh ts and
+  nonce every time, and a bearer upgrade gets a refreshed token if needed.
 - The certificate pin from §4 is applied through
   `ClientWebSocketOptions.RemoteCertificateValidationCallback`.
-- The hub is `[Authorize(AuthenticationSchemes = "SshSig")]`.
-- `ConnectionRegistry` maps fingerprint → set of `HubCallerContext`. When
-  `authorized_keys` changes, connections whose key was removed get `Abort()`.
+- The hub is `[Authorize]` and uses the `Default` policy scheme, so it accepts both methods.
+- `ConnectionRegistry` tracks each connection by account id and, for SSH connections,
+  fingerprint. It aborts connections when (R5):
+  - a key is removed: connections authenticated with that key
+  - password login is disabled or the password changes: the account's password-authenticated connections
 
 Hub surface for the PoC:
 | Direction | Method | Purpose |
@@ -201,8 +205,9 @@ with source-generated `System.Text.Json` contexts on the client.
 
 ## 6. Optional: hub end-to-end encryption (`sshpoc-e2e-v1`)
 
-Runs inside an already authenticated hub connection. It's a SIGMA-style signed ephemeral
-Diffie-Hellman exchange.
+Runs inside a hub connection that was **authenticated with an SSH key**, because the
+handshake is signed with the client's key. Password-authenticated connections can't use
+it. It's a SIGMA-style signed ephemeral Diffie-Hellman exchange.
 
 ```
 C → S  E2eHello   { c_eph: X25519 pub, c_nonce: 32 bytes, c_aeads: [..] }
@@ -231,3 +236,99 @@ Messages: `E2eSend(byte[] frame)`, where `frame = uint64 seq || AEAD(k, nonce =
 0^4 || seq, ad = seq, plaintext)`. `seq` starts at 0 for each direction, and any frame
 whose sequence number isn't exactly the next expected one is rejected and the connection
 closed. Ephemeral private keys are discarded after the key derivation.
+
+## 7. Accounts and password authentication
+
+JSON over HTTPS. The client sends a password only after the host proof (§4) succeeded
+and the certificate is pinned. Error bodies follow RFC 9457 problem details.
+
+### 7.1 Endpoints
+
+| Method and path | Auth | Body → response |
+|---|---|---|
+| `POST /auth/register` | none (rate-limited) | `{ username, password }` → `201`, or `409` if the name is taken, or `400` with Identity's validation errors. `403` when `AllowRegistration=false` |
+| `POST /auth/login` | none (rate-limited) | `{ username, password }` → `200 AccessTokenResponse`, otherwise `401` |
+| `POST /auth/refresh` | none | `{ refreshToken }` → `200 AccessTokenResponse`, otherwise `401` |
+| `GET /account` | any | → `{ username, passwordLoginEnabled, hasPassword, keys: [{ fingerprint, keyType, comment, createdAt, lastUsedAt }] }` |
+| `POST /account/keys` | any | `{ publicKey, comment, ts, nonce, proof }` (§8) → `201`, or `409` if the key belongs to some account (R2) |
+| `DELETE /account/keys/{fingerprint}` | any | → `204`, or `409` if it's the last key and password login is disabled (R4) |
+| `POST /account/password` | any | `{ currentPassword, newPassword }` → `204`. Rotates the security stamp (R5) |
+| `POST /account/password/disable` | **SSH key only** (R3) | → `204`. Rotates the security stamp (R5) |
+| `POST /account/password/enable` | **SSH key only** | `{ newPassword? }` → `204`. A new password is needed only if the account has none |
+| `GET /whoami` | any | → `{ username, method: "sshkey" \| "pwd", fingerprint? }` |
+
+`AccessTokenResponse` is Identity's shape:
+`{ tokenType: "Bearer", accessToken, expiresIn, refreshToken }`.
+
+"any" means either an SSH-signed request (§3) or `Authorization: Bearer <accessToken>`.
+
+### 7.2 Login rules
+
+`/auth/login` returns the same `401` and the same problem body for every failure: an
+unknown user, a wrong password, password login disabled (for the account or server-wide),
+or a locked-out account. The server then:
+1. Checks `PasswordAuthentication` (server-wide) and `PasswordLoginEnabled` (account).
+2. Calls `SignInManager.CheckPasswordSignInAsync(user, password, lockoutOnFailure: true)`.
+3. For an unknown username, verifies the password against a fixed dummy hash, so the
+   response time doesn't show whether the account exists.
+4. On success, signs in with `IdentityConstants.BearerScheme`. The token carries the
+   claims in architecture D12, including the security stamp.
+
+`/auth/refresh` rejects a token whose security stamp no longer matches, so disabling or
+changing the password also kills refresh tokens.
+
+### 7.3 Bearer requests
+
+Each bearer-authenticated request goes through a security-stamp check
+(`SignInManager.ValidateSecurityStampAsync`), cached for at most 30 seconds per account.
+A token issued before R5 rotated the stamp is rejected even if it hasn't expired.
+
+### 7.4 Client session store
+
+`<config dir>/sessions.json`, mode 0600 on Unix:
+```json
+{
+  "localhost:5001": {
+    "username": "alice",
+    "refreshToken": "…",
+    "lastWorkingKey": "SHA256:…"
+  }
+}
+```
+The access token is kept in memory only. Each CLI run starts with a refresh. `sshpoc
+logout` deletes the entry.
+
+## 8. Adding a key: proof of possession (`sshpoc-enroll-v1`)
+
+`POST /account/keys` must prove the caller holds the new key's private key, so nobody can
+register someone else's public key (R1). This can't be checked with §3, because the
+request is usually authenticated by a password token or by a different key.
+
+Signed message, made with the **new** key (UTF-8, `\n`-joined):
+```
+sshpoc-enroll-v1
+<authority>
+<account id>
+<public key, text form "type base64">
+<ts>
+<nonce>
+<tls-cert-sha256>
+```
+
+Request body:
+```json
+{ "publicKey": "ssh-ed25519 AAAA…", "comment": "laptop", "ts": 1764280000,
+  "nonce": "…", "proof": "<base64 SSHSIG>" }
+```
+
+The client gets `account id` from `GET /account` first.
+
+Server checks:
+1. The caller is authenticated (either method).
+2. `ts` and `nonce` follow the same window and replay-cache rules as §3.3 steps 3–4.
+3. The SSHSIG verifies with namespace `sshpoc-enroll-v1` and the submitted public key,
+   over the message above built with the caller's own account id. That binds the proof
+   to this account, this server and this TLS certificate.
+4. Only RSA keys of at least 2048 bits are accepted, and no DSA keys.
+5. The fingerprint isn't on any account yet (R2). The insert relies on the unique index,
+   not just on a check before it.

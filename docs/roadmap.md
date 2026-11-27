@@ -8,7 +8,7 @@ formats referenced as §n.
 - `dotnet test` passes on Linux, macOS and Windows.
 - `dotnet publish src/SshAuth.Client -c Release -r <rid>` with `PublishAot=true`
   succeeds with **zero** trim or AOT warnings.
-- The published native binary runs a smoke test (`sshpoc --version`, and from phase 3 on,
+- The published native binary runs a smoke test (`sshpoc --version`, and from phase 4 on,
   `sshpoc whoami` against a test server).
 
 The server isn't held to these rules (see architecture D9).
@@ -42,7 +42,7 @@ and Windows are waiting for the first CI run.
 - [ ] `SshWireReader` / `SshWireWriter` (uint32, string, mpint, byte[])
 - [ ] `SshPublicKey`: parse and serialize the blob and text form for Ed25519, ECDSA P-256/384/521 and RSA (§1.1)
 - [ ] Fingerprint `SHA256:…` (§1.1)
-- [ ] `AuthorizedKeysParser`: `type base64 comment`. Reject lines with options for now
+- [ ] Public key text form parser (`type base64 [comment]`), used for `known_hosts` lines and for keys submitted to `POST /account/keys`. Reject option prefixes
 - [ ] `SshSignature`: parse and verify the signature blob per key type (§1.2), with ECDSA DER/P1363 conversion
 - [ ] `SshSig`: build the signed data, parse and serialize the container, verify with the rules in §1.3
 - [ ] `tests/vectors/generate.sh`: creates keys of each type with `ssh-keygen`, signs fixed messages with `ssh-keygen -Y sign -n <ns>`, and writes the outputs. The outputs are **committed**, so tests on any OS don't need `ssh-keygen`
@@ -68,62 +68,86 @@ and `sshpoc keys` works as an AOT binary on all three OSes.
 
 ---
 
-## Phase 3: Signed REST requests
+## Phase 3: Server identity and certificate pinning
 
-- [ ] `CanonicalRequest` builder (§3.1) in Core, shared by client and server
-- [ ] Server: `AuthorizedKeysStore` (loads the file, exposes lookup by fingerprint)
-- [ ] Server: `SshSigAuthenticationHandler`, steps 1, 2, 6 and 7 of §3.3
-- [ ] Server endpoints: `GET /whoami` (returns the principal's claims), `POST /echo`
-- [ ] Client: `SshSigHandler : DelegatingHandler` that signs each outgoing request (§3.2)
-- [ ] Client CLI: `whoami`, `post <text>`. Responses are deserialized with a source-generated `JsonSerializerContext`
-- [ ] Temporarily, `tls-cert-sha256` is read from the client validation callback without pinning
+Comes before passwords: the client must never send a password to a server it hasn't pinned.
 
-**Done when:** `sshpoc whoami` prints the key comment and fingerprint; an unknown key gets `401`.
-
----
-
-## Phase 4: Hardening request auth
-
-- [ ] Timestamp window (§3.3 step 3)
-- [ ] `NonceCache` with insert-if-absent semantics (§3.3 step 4)
-- [ ] Body hashing with a buffering limit (step 5), and the raw target from `IHttpRequestFeature`
-- [ ] Generic `401` responses with server-side reason logging
-- [ ] `FileSystemWatcher` reload for `authorized_keys`
-- [ ] Integration tests on real Kestrel with TLS: replayed request, stale ts, modified body, modified query, wrong host, wrong cert hash, removed key → all `401`
-
-**Done when:** every negative test fails closed and the positive path still works.
-
----
-
-## Phase 5: Server identity and certificate pinning
-
-- [ ] Server host key: load `ssh_host_ed25519_key`, or generate one on first run
+- [ ] `SshAuth.Contracts` project: DTOs plus a source-generated `JsonSerializerContext`, shared by client and server (`IsAotCompatible=true`)
+- [ ] Server host key: load `ssh_host_ed25519_key`, or generate one on first run (mode 0600), signing with the phase 2 `FileKeySigner`
 - [ ] `POST /.well-known/sshpoc/host-proof` (§4)
 - [ ] Client `KnownHostsStore`: TOFU prompt, match, and loud failure on a mismatch
-- [ ] Client certificate pinning: after the proof, accept only the proven cert hash
-- [ ] Works with the self-signed dev certificate (no `dotnet dev-certs` trust needed)
+- [ ] Client certificate pinning: after the proof, accept only the proven cert hash on every connection to that authority
+- [ ] Works with the self-signed server certificate (no `dotnet dev-certs` trust needed)
+- [ ] Client CLI: `sshpoc connect` runs the host proof and shows the host key fingerprint
 - [ ] Tests: first connect stores the key; changed host key aborts; changed TLS cert with the same host key re-proves; changed cert with no valid proof aborts
 
 **Done when:** the client trusts the server only through its pinned SSH host key.
 
 ---
 
-## Phase 6: Two-way hub
+## Phase 4: Accounts and password authentication
 
-- [ ] SignalR hub at `/hub`, `[Authorize]`, with the methods in §5
-- [ ] Client `HubConnection`: WebSockets only, `SkipNegotiation`, signed upgrade, cert pin, JSON hub protocol with the source-generated context (no MessagePack)
-- [ ] Automatic reconnect that signs again on each attempt
-- [ ] `ConnectionRegistry` and abort on key removal
-- [ ] Client CLI: `chat` (interactive broadcast), `ticks <n>`, `upload <file>`
-- [ ] Tests: unauthenticated upgrade rejected; reused upgrade signature rejected; removing a key ends its live connection within a few seconds
+- [ ] Server: EF Core + SQLite `AppDbContext` with Identity tables and the first migration (D11)
+- [ ] Identity setup (D10): `AddIdentityCore<AppUser>` with `SignInManager`, username and password rules, lockout, the bearer-token scheme, and Data Protection keys persisted to `config/dp-keys`
+- [ ] Endpoints `/auth/register`, `/auth/login`, `/auth/refresh` (§7.1, §7.2), with the dummy-hash check for unknown users and a rate limit on register and login
+- [ ] `GET /whoami` and `GET /account` for bearer requests
+- [ ] Server-wide switches `AllowRegistration` and `PasswordAuthentication` (R6)
+- [ ] Client: hidden password prompt and `--password-stdin`; `SessionStore` (§7.4); a `DelegatingHandler` that adds the bearer token and refreshes it; all over the phase 3 pin
+- [ ] Client CLI: `register <username>`, `login <username>`, `logout`, `whoami`
+- [ ] Tests: register, login and whoami round trip; duplicate username → `409`; wrong password, unknown user and a locked-out account all get the same `401`; lockout after 5 failures; refresh works; `PasswordAuthentication=false` blocks login; tokens survive a server restart
 
-**Done when:** two clients with different keys chat through the hub, and revoking one disconnects it.
+**Done when:** `sshpoc register alice && sshpoc login alice && sshpoc whoami` prints
+`alice (pwd)` from the AOT binary.
 
 ---
 
-## Phase 7 (optional): Hub end-to-end encryption
+## Phase 5: SSH keys on accounts and signed requests
 
-- [ ] Handshake messages and transcript (§6)
+- [ ] `SshKeys` table and migration; `ISshKeyStore` (lookup by fingerprint, add, remove)
+- [ ] `POST /account/keys` with proof of possession (§8), `DELETE /account/keys/{fp}`, keys listed in `GET /account`
+- [ ] `CanonicalRequest` builder (§3.1) in Core, shared by client and server
+- [ ] `SshSigAuthenticationHandler` with the full §3.3 validation: timestamp window, `NonceCache` with insert-if-absent semantics, body hash with a buffering limit, raw target from `IHttpRequestFeature`, generic `401` with the reason logged on the server
+- [ ] `Default` policy scheme that picks SshSig or Bearer by header prefix, with the same claims from both (D12)
+- [ ] Client: `SshSigHandler` signs each request; method selection as in D13, remembering the last working key
+- [ ] Client CLI: `account keys add [--key <fp> | --key-file <path>] [--comment]`, `account keys list`, `account keys remove <fp>`; `keys` (agent identities) shows which ones are on the account
+- [ ] Tests: add a key with a password session, then `whoami` works with no session; proof made for another account, server or cert → rejected; a key already on another account → `409`; replayed request, stale ts, modified body, modified query, wrong host and wrong cert hash → all `401`; a removed key → `401` on its next request
+
+**Done when:** after `sshpoc account keys add`, `sshpoc logout && sshpoc whoami` prints
+`alice (sshkey SHA256:…)`.
+
+---
+
+## Phase 6: Managing sign-in methods
+
+- [ ] `POST /account/password/disable` and `/enable`, behind the `SshKeyOnly` policy (R3)
+- [ ] `POST /account/password` (change) with the current password
+- [ ] R4: removing the last key while password login is disabled → `409`
+- [ ] R5: disabling or changing the password rotates the security stamp; bearer requests check it (§7.3) and refresh rejects stale stamps
+- [ ] Client CLI: `account password disable|enable|change`; `account` shows the account's state, like `sshd -T` for one user
+- [ ] Tests: disable through a bearer session → `403`; disable through a signed request → `204`, after which login → `401` and the old access and refresh tokens → `401`; last-key removal blocked while disabled; enable again → login works
+
+**Done when:** the full lifecycle in [architecture.md § Account lifecycle](architecture.md#account-lifecycle)
+runs end to end from the AOT client.
+
+---
+
+## Phase 7: Two-way hub
+
+- [ ] SignalR hub at `/hub`, `[Authorize]` through the `Default` policy scheme (both methods), with the methods in §5
+- [ ] Client `HubConnection`: WebSockets only, `SkipNegotiation`, authenticated upgrade, cert pin, JSON hub protocol with the source-generated context (no MessagePack)
+- [ ] Automatic reconnect that authenticates again on each attempt
+- [ ] `ConnectionRegistry` and the R5 aborts: key removed, password disabled or changed
+- [ ] Client CLI: `chat` (interactive broadcast), `ticks <n>`, `upload <file>`
+- [ ] Tests: unauthenticated upgrade rejected; reused upgrade signature rejected; removing a key ends its live connection; disabling the password ends the account's password-authenticated connections
+
+**Done when:** one client on a key and one on a password chat through the hub, and
+revoking each one's method disconnects it.
+
+---
+
+## Phase 8 (optional): Hub end-to-end encryption
+
+- [ ] Handshake messages and transcript (§6); only for SSH-key connections
 - [ ] HKDF key schedule and AEAD framing with strict sequence numbers; ChaCha20-Poly1305 or AES-256-GCM negotiated inside the signed transcript
 - [ ] `chat --e2e` mode
 - [ ] Tests: tampered frame, reordered frame, replayed frame and wrong transcript signature all close the connection
@@ -132,13 +156,17 @@ and `sshpoc keys` works as an AOT binary on all three OSes.
 
 ---
 
-## Phase 8 (ideas, unscheduled)
+## Phase 9 (ideas, unscheduled)
 
-- OpenSSH user certificates: trust a CA key (`cert-authority` in `authorized_keys`) instead of each user key
-- `authorized_keys` options (`from=`, `expiry-time=`)
+- Register with a key and no password at all (SSH-only accounts from the start)
+- Admin role: list accounts, lock accounts, set server-wide switches at runtime
+- Import an `authorized_keys` file into an account
+- OpenSSH user certificates: trust a CA key instead of each user key
+- Per-key options (`from=` source address limits, expiry dates)
+- TOTP two-factor for password logins (Identity supports it)
 - FIDO keys (`sk-ssh-ed25519@openssh.com`), which have different signed data and need a touch per signature
 - Alignment with RFC 9421 HTTP Message Signatures
-- In-band challenge-response hub auth as an alternative to the signed upgrade (comparison)
+- In-band challenge-response hub auth as an alternative to the authenticated upgrade (comparison)
 - Signature verification cache or a short-lived session token to compare performance against per-request signing
 - Server AOT (`CreateSlimBuilder`, source-generated JSON, no strongly typed hubs) and server CI on macOS and Windows
 - Pageant support on Windows (its own named pipe or `WM_COPYDATA` protocol)
