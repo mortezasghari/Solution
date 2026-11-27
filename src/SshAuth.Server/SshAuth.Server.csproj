@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <!-- AOT is not a goal for the server (architecture D9). -->
+    <RootNamespace>SshAuth.Server</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\SshAuth.Core\SshAuth.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="SshAuth.Integration.Tests" />
+  </ItemGroup>
+</Project>

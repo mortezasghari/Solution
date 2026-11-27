@@ -1,1 +1,12 @@
-<Solution />
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/SshAuth.Agent/SshAuth.Agent.csproj" />
+    <Project Path="src/SshAuth.Client/SshAuth.Client.csproj" />
+    <Project Path="src/SshAuth.Core/SshAuth.Core.csproj" />
+    <Project Path="src/SshAuth.Server/SshAuth.Server.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/SshAuth.Core.Tests/SshAuth.Core.Tests.csproj" />
+    <Project Path="tests/SshAuth.Integration.Tests/SshAuth.Integration.Tests.csproj" />
+  </Folder>
+</Solution>

@@ -1,0 +1,91 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  # Hard requirement (architecture.md): the client is tested, AOT-published with zero warnings
+  # (TreatWarningsAsErrors flows into ILC) and smoke-tested natively on every OS/arch.
+  client:
+    name: client ${{ matrix.rid }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest,    rid: linux-x64,   run: true }
+          - { os: ubuntu-24.04-arm, rid: linux-arm64, run: true }
+          - { os: macos-latest,     rid: osx-arm64,   run: true }
+          # Cross-architecture AOT is supported on macOS; the x64 binary is built but not executed.
+          - { os: macos-latest,     rid: osx-x64,     run: false }
+          - { os: windows-latest,   rid: win-x64,     run: true }
+          - { os: windows-11-arm,   rid: win-arm64,   run: true }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Native AOT prerequisites (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
+
+      - name: Core tests
+        if: matrix.run
+        run: dotnet test --project tests/SshAuth.Core.Tests
+
+      - name: Publish client (Native AOT)
+        run: dotnet publish src/SshAuth.Client -c Release -r ${{ matrix.rid }} -o artifacts/${{ matrix.rid }}
+
+      - name: Smoke test
+        if: matrix.run
+        run: |
+          ./artifacts/${{ matrix.rid }}/sshpoc --version
+          ./artifacts/${{ matrix.rid }}/sshpoc selftest
+
+      # Answers the roadmap question "which TLS version does the client negotiate on this OS?".
+      # Informational only: the server isn't required to run on every OS.
+      - name: TLS probe against local server (informational)
+        if: matrix.run
+        continue-on-error: true
+        run: |
+          dotnet run --project src/SshAuth.Server -- --Urls https://127.0.0.1:5001 > server.log 2>&1 &
+          for i in $(seq 1 60); do
+            curl -skf https://127.0.0.1:5001/health > /dev/null && break
+            sleep 1
+          done
+          ./artifacts/${{ matrix.rid }}/sshpoc probe-tls 127.0.0.1:5001 | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sshpoc-${{ matrix.rid }}
+          path: artifacts/${{ matrix.rid }}/
+          if-no-files-found: error
+
+  # Nice to have (architecture D9): the server and integration tests run on Linux only.
+  server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Build
+        run: dotnet build -c Release
+
+      - name: All tests
+        run: dotnet test -c Release --no-build

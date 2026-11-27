@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>sshpoc</AssemblyName>
+    <RootNamespace>SshAuth.Client</RootNamespace>
+    <Version>0.1.0</Version>
+    <!-- Hard requirement: Native AOT on linux/osx/win, x64/arm64 (architecture.md). -->
+    <PublishAot>true</PublishAot>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <StripSymbols>true</StripSymbols>
+    <CopyOutputSymbolsToPublishDirectory>false</CopyOutputSymbolsToPublishDirectory>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="System.CommandLine" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\SshAuth.Core\SshAuth.Core.csproj" />
+    <ProjectReference Include="..\SshAuth.Agent\SshAuth.Agent.csproj" />
+  </ItemGroup>
+</Project>

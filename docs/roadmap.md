@@ -17,19 +17,23 @@ The server isn't held to these rules (see architecture D9).
 
 ## Phase 0: Scaffold
 
-- [ ] Projects as in [architecture.md § Solution layout](architecture.md#solution-layout), added to `Solution.slnx`
-- [ ] `Directory.Build.props`: `net10.0`, `Nullable=enable`, `TreatWarningsAsErrors`, `ImplicitUsings`
-- [ ] `Directory.Packages.props` (central package management)
-- [ ] `IsAotCompatible=true` on `SshAuth.Core` and `SshAuth.Agent`; `PublishAot=true` and `InvariantGlobalization=true` on `SshAuth.Client`
-- [ ] Choose a test framework (xUnit v3) and add a CI-style `dotnet test` script
-- [ ] Decide on Ed25519 and X25519: native support in the framework, NSec or BouncyCastle (D7). Prototype a signature verify in an AOT-published hello-world on all three OSes before committing to one
-- [ ] Check which TLS version the client negotiates on macOS with the target .NET version
-- [ ] CI matrix (GitHub Actions): `ubuntu-latest`, `macos-latest`, `windows-latest` running test + AOT publish + smoke test for the client; the server just builds and tests on Linux
-- [ ] `.gitattributes`: `tests/vectors/** binary`, `*.sh text eol=lf`
-- [ ] `.gitignore`: add `config/*_key`
+- [x] Projects as in [architecture.md § Solution layout](architecture.md#solution-layout), added to `Solution.slnx`
+- [x] `Directory.Build.props`: `net10.0`, `Nullable=enable`, `TreatWarningsAsErrors`, `ImplicitUsings`, `AnalysisLevel=latest-recommended`. `global.json` pins the 10.0 SDK band
+- [x] `Directory.Packages.props` (central package management)
+- [x] `IsAotCompatible=true` on `SshAuth.Core` and `SshAuth.Agent`; `PublishAot=true` and `InvariantGlobalization=true` on `SshAuth.Client`. `TreatWarningsAsErrors` also flows into the AOT compiler, so any AOT warning fails the publish
+- [x] Test framework: xUnit v3 on Microsoft.Testing.Platform (required by `dotnet test` on the .NET 10 SDK; opted in through `global.json`)
+- [x] Ed25519 and X25519 decision: **BouncyCastle** (see D7). `CryptoSelfTest` in Core checks every primitive, from the unit tests and from `sshpoc selftest` in the AOT binary
+- [ ] Check which TLS version the client negotiates on macOS. `sshpoc probe-tls` exists and CI runs it on every OS; read the result from the first CI run. On Linux it's TLS 1.3 (`TLS_AES_256_GCM_SHA384`)
+- [x] CI matrix (`.github/workflows/ci.yml`): the client is tested, AOT-published and smoke-tested on linux-x64/arm64, osx-arm64, win-x64/arm64; osx-x64 is cross-compiled and not run. The server builds and runs all tests on Linux
+- [x] `.gitattributes`: `tests/vectors/** binary`, `*.sh text eol=lf`
+- [x] `.gitignore`: `**/config/*_key`, `**/config/*.pfx`, `artifacts/`
+- [x] Minimal server: HTTPS-only Kestrel with a self-signed ECDSA certificate created on first run (`config/tls.pfx`, mode 0600), and `GET /health` returning the certificate's SHA-256. The integration test hosts it on real Kestrel with TLS and checks that the hash matches what the client saw
 
 **Done when:** `dotnet build` and `dotnet test` pass, and an AOT-published client
 hello-world runs on all three OSes in CI.
+
+Status: done locally on linux-x64 (4/4 tests, zero AOT warnings, 6.7 MB binary). macOS
+and Windows are waiting for the first CI run.
 
 ---
 

@@ -4,3 +4,11 @@ obj/
 riderModule.iml
 /_ReSharper.Caches/
 .idea
+
+# Local secrets / generated runtime material
+**/config/*_key
+**/config/*_key.pub
+**/config/*.pfx
+
+# Publish output
+artifacts/

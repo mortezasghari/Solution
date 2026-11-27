@@ -105,9 +105,9 @@ reflection JSON, MVC if ever needed).
   element types must be reference types (records), not structs.
 - CLI parsing with `System.CommandLine` 2.x, which is AOT-compatible. Avoid console
   libraries that aren't. If Spectre.Console is wanted, verify its AOT status first.
-- Every third-party package in the client graph must be AOT-clean. Checking this is a
-  phase 0 task, especially for NSec (native libsodium via P/Invoke) versus BouncyCastle
-  (fully managed).
+- Every third-party package in the client graph must be AOT-clean. The AOT publish
+  enforces this, because any trim or AOT warning fails the build. Current graph:
+  BouncyCastle.Cryptography and System.CommandLine.
 - Native AOT can't cross-compile between operating systems. Each OS/architecture binary
   is published on that OS (a CI matrix). Linux needs `clang` and `zlib1g-dev`.
 
@@ -177,8 +177,13 @@ life of the connection. Reconnects re-sign.
 
 ### D7: Crypto libraries
 - RSA, ECDSA, SHA-2, HKDF, AES-GCM and ChaCha20-Poly1305 come from the .NET base library.
-- Ed25519 (and X25519 for phase 7) come from **NSec**, unless the target framework
-  provides them natively. Check during phase 0.
+- Ed25519 (and X25519 for phase 7) come from **BouncyCastle.Cryptography** (low-level
+  `Org.BouncyCastle.Math.EC.Rfc8032.Ed25519` / `Rfc7748.X25519` APIs). Decided in phase 0:
+  - neither .NET 10 nor .NET 11 has built-in Ed25519/X25519
+  - both NSec and BouncyCastle AOT-publish without warnings and pass sign/verify/tamper
+    checks on linux-x64
+  - BouncyCastle is fully managed, so the client stays **one native file**; NSec needs a
+    `libsodium` native library shipped beside the binary for every RID
 - No home-made primitives. Only composition of standard ones.
 - Whatever is chosen must be AOT-clean and must work on all six client runtime
   identifiers.
