@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using Org.BouncyCastle.Math.EC.Rfc7748;
 using Org.BouncyCastle.Math.EC.Rfc8032;
+using SshAuth.Core.Ssh;
 
 namespace SshAuth.Core.Diagnostics;
 
@@ -31,6 +32,10 @@ public static class CryptoSelfTest
         Check("hkdf-sha256", HkdfDeterministic),
         Check("aes-256-gcm", AesGcmRoundTrip),
         ChaChaCheck(),
+        Check("sshsig ssh-ed25519", SshSigEd25519),
+        Check("sshsig ecdsa-sha2-nistp256", () => SshSigEcdsa(ECCurve.NamedCurves.nistP256, HashAlgorithmName.SHA256)),
+        Check("sshsig ecdsa-sha2-nistp521", () => SshSigEcdsa(ECCurve.NamedCurves.nistP521, HashAlgorithmName.SHA512)),
+        Check("sshsig rsa-sha2-512", SshSigRsa),
     ];
 
     private static SelfTestResult Check(string name, Func<bool> test)
@@ -39,10 +44,54 @@ public static class CryptoSelfTest
         {
             return new SelfTestResult(name, test() ? SelfTestStatus.Pass : SelfTestStatus.Fail);
         }
-        catch (Exception ex) when (ex is CryptographicException or PlatformNotSupportedException)
+        catch (Exception ex) when (ex is CryptographicException or PlatformNotSupportedException or SshFormatException)
         {
             return new SelfTestResult(name, SelfTestStatus.Fail, ex.Message);
         }
+    }
+
+    // SSHSIG end to end: build signed data, serialize + armor the container, parse it back, verify,
+    // and check that a tampered message fails. Exercises SshAuth.Core.Ssh inside the AOT binary.
+    private static bool SshSigRoundTrip(SshPublicKey key, string algorithm, Func<byte[], byte[]> sign)
+    {
+        const string ns = "sshpoc-selftest-v1";
+        var signature = new SshSignature(algorithm, sign(SshSig.BuildSignedData(ns, SshSig.HashSha512, Message)));
+        var armored = new SshSigContainer(key.Blob, ns, SshSig.HashSha512, signature).ToArmored();
+
+        var reparsedKey = SshPublicKey.ParseText(key.ToText("selftest"));
+        var blob = SshSig.Dearmor(armored);
+        return reparsedKey.Equals(key)
+               && SshSig.Verify(blob, Message, ns, reparsedKey).IsValid
+               && SshSig.Verify(blob, Tampered(), ns, reparsedKey).Error == SshSigError.BadSignature;
+    }
+
+    private static bool SshSigEd25519()
+    {
+        var sk = RandomNumberGenerator.GetBytes(Ed25519.SecretKeySize);
+        var pk = new byte[Ed25519.PublicKeySize];
+        Ed25519.GeneratePublicKey(sk, 0, pk, 0);
+        return SshSigRoundTrip(Ed25519PublicKey.FromRaw(pk), SshKeyTypes.Ed25519, data =>
+        {
+            var sig = new byte[Ed25519.SignatureSize];
+            Ed25519.Sign(sk, 0, data, 0, data.Length, sig, 0);
+            return sig;
+        });
+    }
+
+    private static bool SshSigEcdsa(ECCurve curve, HashAlgorithmName hash)
+    {
+        using var key = ECDsa.Create(curve);
+        var publicKey = EcdsaPublicKey.FromParameters(key.ExportParameters(includePrivateParameters: false));
+        return SshSigRoundTrip(publicKey, publicKey.KeyType, data =>
+            EcdsaPublicKey.P1363ToSsh(key.SignData(data, hash, DSASignatureFormat.IeeeP1363FixedFieldConcatenation)));
+    }
+
+    private static bool SshSigRsa()
+    {
+        using var key = RSA.Create(2048);
+        var publicKey = RsaPublicKey.FromParameters(key.ExportParameters(includePrivateParameters: false));
+        return SshSigRoundTrip(publicKey, SshKeyTypes.RsaSha512, data =>
+            key.SignData(data, HashAlgorithmName.SHA512, RSASignaturePadding.Pkcs1));
     }
 
     private static readonly byte[] Message = "sshpoc self-test message"u8.ToArray();

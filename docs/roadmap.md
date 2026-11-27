@@ -41,16 +41,27 @@ ChaCha20-Poly1305, pass on every platform. All runs used .NET 10.0.15.
 
 ## Phase 1: Core crypto (`SshAuth.Core`)
 
-- [ ] `SshWireReader` / `SshWireWriter` (uint32, string, mpint, byte[])
-- [ ] `SshPublicKey`: parse and serialize the blob and text form for Ed25519, ECDSA P-256/384/521 and RSA (§1.1)
-- [ ] Fingerprint `SHA256:…` (§1.1)
-- [ ] Public key text form parser (`type base64 [comment]`), used for `known_hosts` lines and for keys submitted to `POST /account/keys`. Reject option prefixes
-- [ ] `SshSignature`: parse and verify the signature blob per key type (§1.2), with ECDSA DER/P1363 conversion
-- [ ] `SshSig`: build the signed data, parse and serialize the container, verify with the rules in §1.3
+- [x] `SshReader` (ref struct, strict) and `SshWriter` for uint32, string, UTF-8 string and mpint. Mpints are non-negative and minimally encoded; negative values, non-minimal encodings, truncation and trailing bytes all throw `SshFormatException`
+- [x] `SshPublicKey` with `Ed25519PublicKey`, `EcdsaPublicKey` (P-256/384/521) and `RsaPublicKey`: parse and serialize the blob and text form (§1.1). Equality is byte-for-byte on the blob. Key material is checked at parse time: Ed25519 and ECDSA points must be on the curve, and RSA keys must be 1024–16384 bits with an odd exponent
+- [x] Fingerprint `SHA256:…` (§1.1)
+- [x] Text form parser (`type base64 [comment]`), used for `known_hosts` lines and for keys submitted to `POST /account/keys`. Rejects option prefixes and a type token that doesn't match the blob
+- [x] `SshSignature` blob, and per-key `Verify`: Ed25519 via BouncyCastle; ECDSA with mpint ↔ IEEE P1363 conversion (`EcdsaPublicKey.SshToP1363` / `P1363ToSsh`); RSA `rsa-sha2-256/512`, left-padding short signatures as OpenSSH does. `Verify` never throws on bad input, it returns false
+- [x] `SshSig`: `BuildSignedData`, `SshSigContainer` parse/serialize, `Armor`/`Dearmor` (byte-identical to `ssh-keygen` output), and `Verify` applying the rules of §1.3 in order. It returns an `SshSigError` reason for server logs
 - [x] `tests/vectors/generate.sh`: creates keys of each type with `ssh-keygen`, signs fixed messages with `ssh-keygen -Y sign -n <ns>`, and writes the outputs. The outputs are **committed**, so tests on any OS don't need `ssh-keygen`. Currently 6 keys (Ed25519, ECDSA P-256/384/521, RSA 2048/3072) × 6 messages × 3 namespaces × 2 hashes = 216 signatures, each checked with `ssh-keygen -Y verify` during generation. `VectorSet` loads them in tests and `VectorIntegrityTests` guards the data (see `tests/vectors/README.md`)
-- [ ] Tests: every vector verifies; wrong namespace, wrong key, flipped byte, SHA-1 RSA and a substituted embedded key all fail; fingerprints match `ssh-keygen -lf`
+- [x] Tests (799):
+  - all 216 vectors verify, and each one re-armors byte for byte
+  - fingerprints match `ssh-keygen -l`
+  - these all fail with the expected reason: wrong namespace, relabelled namespace or hash, tampered message, CRLF-for-LF, a different trusted key, a substituted embedded key, a flipped or truncated signature, a bad version, a bad hash name, SHA-1 `ssh-rsa`, a cross-type algorithm, malformed containers and malformed ECDSA components
+  - reverse interop: signatures we produce verify with `ssh-keygen -Y verify` (skipped where `ssh-keygen` is missing)
+- [x] `sshpoc selftest` also runs an SSHSIG round trip for Ed25519, ECDSA and RSA, so the SSH code is compiled and run inside the AOT binary on every CI target
 
 **Done when:** all key types verify `ssh-keygen` signatures and reject every tampered case.
+
+Status: **done** on linux-x64: 799/799 tests, AOT publish with zero warnings, `selftest` passes in the native binary. The other platforms are confirmed on the next CI run.
+
+Findings:
+- `ssh-keygen -O hashalg=sha256` also switches the RSA signature to `rsa-sha2-256`, so both RSA algorithms are covered by real vectors.
+- OpenSSH ignores a non-empty `reserved` field and always signs an empty one. We do the same.
 
 ---
 
