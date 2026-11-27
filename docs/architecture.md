@@ -9,6 +9,11 @@
 5. Encrypt all traffic.
 6. Interoperate with real OpenSSH tools (`ssh-keygen`, `ssh-agent`) so the crypto can be
    checked against a reference implementation.
+7. **Client is multiplatform:** it builds, runs and passes tests on Linux, macOS and
+   Windows (x64 and arm64).
+8. **Client is Native AOT:** it publishes with `PublishAot=true` and no trim or AOT
+   warnings. See [Platform and AOT requirements](#platform-and-aot-requirements).
+9. Server: cross-platform and AOT are nice to have, not required.
 
 ## Non-goals
 
@@ -41,8 +46,8 @@
 │   ├── HttpClient ── SshSigHandler (DelegatingHandler) ──┐        │
 │   └── HubConnection ── signed WebSocket upgrade ────────┤        │
 │                                                         ▼        │
-│ ISshSigner: AgentSigner (SSH_AUTH_SOCK) | FileKeySigner          │
-│ KnownHostsStore (~/.config/sshpoc/known_hosts)                   │
+│ ISshSigner: AgentSigner (Unix socket | pipe) | FileKeySigner     │
+│ KnownHostsStore (<config dir>/known_hosts)                       │
 │ Certificate pinning (validation callback)                        │
 └──────────────────────────────┬───────────────────────────────────┘
                                │ TLS 1.3
@@ -74,6 +79,64 @@ tests/
   SshAuth.Integration.Tests/   # client ↔ server over real Kestrel + TLS
   vectors/                     # generate.sh + generated keys/signatures
 ```
+
+## Platform and AOT requirements
+
+### Scope
+
+| Project | Linux / macOS / Windows | Native AOT |
+|---|---|---|
+| `SshAuth.Client` | **Required** | **Required** (`PublishAot=true`) |
+| `SshAuth.Core`, `SshAuth.Agent` (used by the client) | **Required** | **Required** (`IsAotCompatible=true`) |
+| `SshAuth.Server` | Nice to have | Nice to have, not a goal |
+
+Because the server references `SshAuth.Core`, Core stays AOT-compatible anyway. The
+server itself may use reflection-based features (regular `WebApplication.CreateBuilder`,
+reflection JSON, MVC if ever needed).
+
+### Client AOT rules
+
+- `PublishAot=true`, `InvariantGlobalization=true`, trim and AOT analyzers on, and their
+  warnings treated as errors through the existing `TreatWarningsAsErrors`.
+- No reflection-based serialization. All JSON (host-proof DTOs, hub payloads) goes
+  through a `System.Text.Json` source-generated `JsonSerializerContext`.
+- SignalR client: JSON hub protocol only (MessagePack isn't AOT-safe), with the
+  `JsonSerializerContext` added to the protocol's type resolver chain. Hub streaming
+  element types must be reference types (records), not structs.
+- CLI parsing with `System.CommandLine` 2.x, which is AOT-compatible. Avoid console
+  libraries that aren't. If Spectre.Console is wanted, verify its AOT status first.
+- Every third-party package in the client graph must be AOT-clean. Checking this is a
+  phase 0 task, especially for NSec (native libsodium via P/Invoke) versus BouncyCastle
+  (fully managed).
+- Native AOT can't cross-compile between operating systems. Each OS/architecture binary
+  is published on that OS (a CI matrix). Linux needs `clang` and `zlib1g-dev`.
+
+Target runtime identifiers for the client: `linux-x64`, `linux-arm64`, `osx-arm64`,
+`osx-x64`, `win-x64`, `win-arm64`.
+
+### Platform differences the client must handle
+
+| Concern | Linux | macOS | Windows |
+|---|---|---|---|
+| ssh-agent transport | Unix socket `$SSH_AUTH_SOCK` | Unix socket `$SSH_AUTH_SOCK` (launchd) | Named pipe `\\.\pipe\openssh-ssh-agent`; a Unix socket if `SSH_AUTH_SOCK` is set (e.g. Git Bash) |
+| Default key dir | `~/.ssh` | `~/.ssh` | `%USERPROFILE%\.ssh` |
+| Client config dir (`known_hosts`) | `$XDG_CONFIG_HOME/sshpoc` or `~/.config/sshpoc` | `~/.config/sshpoc` | `%APPDATA%\sshpoc` |
+| Private key file permission check | Refuse if group/other readable (like OpenSSH) | Same | Skipped (ACLs) |
+| Crypto backend under .NET | OpenSSL | Apple Security / CryptoKit | CNG |
+| TLS | 1.3 | Depends on .NET version; may be 1.2 only. Verify in phase 0 | 1.3 |
+| `ChaCha20Poly1305.IsSupported` | Yes (OpenSSL) | Check | Recent Windows only |
+
+Consequences:
+- The agent client hides the transport behind `IAgentTransport`, with a Unix socket and
+  a named pipe implementation, chosen at runtime (decision D8).
+- Signed text always uses `\n` explicitly, never `Environment.NewLine`.
+- The minimum TLS version is 1.2. The security design (host proof plus certificate
+  pinning) doesn't depend on 1.3.
+- Phase 7 encryption uses ChaCha20-Poly1305 when supported and falls back to AES-256-GCM.
+  The choice is part of the signed handshake.
+- Test vectors are committed to the repo, with a `.gitattributes` that marks them binary,
+  so Windows CRLF conversion can't corrupt signed messages. Tests that need `ssh-keygen`
+  or `ssh-agent` are skipped when the tool isn't available.
 
 ## Design decisions
 
@@ -117,6 +180,21 @@ life of the connection. Reconnects re-sign.
 - Ed25519 (and X25519 for phase 7) come from **NSec**, unless the target framework
   provides them natively. Check during phase 0.
 - No home-made primitives. Only composition of standard ones.
+- Whatever is chosen must be AOT-clean and must work on all six client runtime
+  identifiers.
+
+### D8: Platform-specific code isolated behind interfaces
+Only the agent transport, default paths and the key-file permission check differ by OS.
+They live behind small interfaces (`IAgentTransport`, `IClientPaths`) chosen with
+`OperatingSystem.IsWindows()` and similar checks at startup. No `#if`, so one codebase is
+analysed by AOT for every target.
+
+### D9: AOT is a client constraint, not a server constraint
+The client must ship as a single native binary per platform with fast startup and no
+runtime install. The server is a normal ASP.NET Core app. Making it AOT would restrict
+SignalR (no strongly typed hubs, source-generated JSON only) for little benefit in a
+PoC. If server AOT is tried later, it needs `CreateSlimBuilder` +
+`UseKestrelHttpsConfiguration()`.
 
 ## Configuration
 
@@ -135,4 +213,4 @@ Server (`appsettings.json`):
 Client (command-line options with defaults):
 - `--server https://localhost:5001`
 - `--key SHA256:…` selects an agent identity by fingerprint, or `--key-file ~/.ssh/id_ed25519`
-- `--known-hosts ~/.config/sshpoc/known_hosts`
+- `--known-hosts <client config dir>/known_hosts` (per-OS default, see the platform table)

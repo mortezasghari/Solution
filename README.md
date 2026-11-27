@@ -12,6 +12,9 @@ without using the SSH protocol itself.
 - **Transport:** TLS 1.3 for everything. Signatures are tied to the TLS certificate so a
   captured signature can't be relayed. There's an optional end-to-end encryption layer
   on the hub as a learning exercise.
+- **Platforms:** the **client** must run on Linux, macOS and Windows and be published as a
+  **Native AOT** binary. The server is a normal ASP.NET Core app; cross-platform and AOT
+  support there is welcome but not required.
 
 ## Documentation
 

@@ -63,7 +63,14 @@ wrapper.
 
 ## 2. ssh-agent client (subset of draft-miller-ssh-agent)
 
-Transport: Unix socket at `$SSH_AUTH_SOCK`. Frame: `uint32 length || byte type || payload`.
+Transport, chosen at runtime:
+1. If `SSH_AUTH_SOCK` is set, use the Unix domain socket at that path (Linux, macOS, and
+   Windows shells such as Git Bash).
+2. Otherwise, on Windows, use the named pipe `\\.\pipe\openssh-ssh-agent` (Windows
+   OpenSSH agent, 1Password, and others).
+3. Otherwise, report that no agent is available.
+
+Framing is the same on every transport: `uint32 length || byte type || payload`.
 
 | Message | Type | Payload |
 |---|---|---|
@@ -80,7 +87,8 @@ Flags: `SSH_AGENT_RSA_SHA2_512 = 4`, which is always set for RSA keys.
 
 ### 3.1 Canonical request
 
-Lines joined with `\n`. There is no trailing newline.
+Lines joined with `\n` (always LF, never `Environment.NewLine`). There is no trailing
+newline.
 ```
 sshpoc-request-v1
 <METHOD>                 uppercase, e.g. GET
@@ -184,8 +192,12 @@ Hub surface for the PoC:
 |---|---|---|
 | client → server | `Echo(string)` → `string` | request/response |
 | client → server | `Broadcast(string)` | server fans out `Message(from, text)` to all |
-| server → client | `Ticks(int count)` → `IAsyncEnumerable<DateTimeOffset>` | server streaming |
+| server → client | `Ticks(int count)` → `IAsyncEnumerable<Tick>` | server streaming |
 | client → server | `Upload(IAsyncEnumerable<string>)` → `int` | client streaming |
+
+`Tick` is `record Tick(DateTimeOffset At)`. It's a reference type because the AOT SignalR
+client doesn't support struct stream elements. Hub payloads use the JSON hub protocol
+with source-generated `System.Text.Json` contexts on the client.
 
 ## 6. Optional: hub end-to-end encryption (`sshpoc-e2e-v1`)
 
@@ -193,15 +205,15 @@ Runs inside an already authenticated hub connection. It's a SIGMA-style signed e
 Diffie-Hellman exchange.
 
 ```
-C → S  E2eHello   { c_eph: X25519 pub, c_nonce: 32 bytes }
-S → C  E2eReply   { s_eph: X25519 pub, s_nonce: 32 bytes, s_sig: SSHSIG(host key, T) }
+C → S  E2eHello   { c_eph: X25519 pub, c_nonce: 32 bytes, c_aeads: [..] }
+S → C  E2eReply   { s_eph: X25519 pub, s_nonce: 32 bytes, s_aeads: [..], s_sig: SSHSIG(host key, T) }
 C → S  E2eFinish  { c_sig: SSHSIG(client key, T) }
 ```
 
 The transcript `T` is the SHA-256 of:
 ```
 "sshpoc-e2e-v1" || authority || tls-cert-sha256 || client key fingerprint ||
-host key fingerprint || c_eph || c_nonce || s_eph || s_nonce
+host key fingerprint || c_eph || c_nonce || c_aeads || s_eph || s_nonce || s_aeads
 ```
 
 Keys:
@@ -211,7 +223,11 @@ k_c2s     = HKDF-SHA256(ikm=ss, salt=T, info="sshpoc c2s", 32)
 k_s2c     = HKDF-SHA256(ikm=ss, salt=T, info="sshpoc s2c", 32)
 ```
 
-Messages: `E2eSend(byte[] frame)`, where `frame = uint64 seq || ChaCha20-Poly1305(k, nonce =
+The AEAD is ChaCha20-Poly1305 when `ChaCha20Poly1305.IsSupported` on both sides, otherwise
+AES-256-GCM. Each side lists the AEADs it supports in `E2eHello` / `E2eReply`, and both
+lists are part of `T` so the choice can't be downgraded.
+
+Messages: `E2eSend(byte[] frame)`, where `frame = uint64 seq || AEAD(k, nonce =
 0^4 || seq, ad = seq, plaintext)`. `seq` starts at 0 for each direction, and any frame
 whose sequence number isn't exactly the next expected one is rejected and the connection
 closed. Ephemeral private keys are discarded after the key derivation.

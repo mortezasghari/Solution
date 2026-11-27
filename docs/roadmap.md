@@ -3,6 +3,16 @@
 Each phase ends in a working, tested state. See [protocol.md](protocol.md) for the wire
 formats referenced as §n.
 
+## Client definition of done (applies to every phase that touches the client)
+
+- `dotnet test` passes on Linux, macOS and Windows.
+- `dotnet publish src/SshAuth.Client -c Release -r <rid>` with `PublishAot=true`
+  succeeds with **zero** trim or AOT warnings.
+- The published native binary runs a smoke test (`sshpoc --version`, and from phase 3 on,
+  `sshpoc whoami` against a test server).
+
+The server isn't held to these rules (see architecture D9).
+
 ---
 
 ## Phase 0: Scaffold
@@ -10,11 +20,16 @@ formats referenced as §n.
 - [ ] Projects as in [architecture.md § Solution layout](architecture.md#solution-layout), added to `Solution.slnx`
 - [ ] `Directory.Build.props`: `net10.0`, `Nullable=enable`, `TreatWarningsAsErrors`, `ImplicitUsings`
 - [ ] `Directory.Packages.props` (central package management)
+- [ ] `IsAotCompatible=true` on `SshAuth.Core` and `SshAuth.Agent`; `PublishAot=true` and `InvariantGlobalization=true` on `SshAuth.Client`
 - [ ] Choose a test framework (xUnit v3) and add a CI-style `dotnet test` script
-- [ ] Decide on Ed25519 and X25519: native support in the framework, or NSec (D7)
-- [ ] `.gitignore`: add `tests/vectors/out/` and `config/*_key`
+- [ ] Decide on Ed25519 and X25519: native support in the framework, NSec or BouncyCastle (D7). Prototype a signature verify in an AOT-published hello-world on all three OSes before committing to one
+- [ ] Check which TLS version the client negotiates on macOS with the target .NET version
+- [ ] CI matrix (GitHub Actions): `ubuntu-latest`, `macos-latest`, `windows-latest` running test + AOT publish + smoke test for the client; the server just builds and tests on Linux
+- [ ] `.gitattributes`: `tests/vectors/** binary`, `*.sh text eol=lf`
+- [ ] `.gitignore`: add `config/*_key`
 
-**Done when:** `dotnet build` and `dotnet test` pass with empty projects.
+**Done when:** `dotnet build` and `dotnet test` pass, and an AOT-published client
+hello-world runs on all three OSes in CI.
 
 ---
 
@@ -26,7 +41,7 @@ formats referenced as §n.
 - [ ] `AuthorizedKeysParser`: `type base64 comment`. Reject lines with options for now
 - [ ] `SshSignature`: parse and verify the signature blob per key type (§1.2), with ECDSA DER/P1363 conversion
 - [ ] `SshSig`: build the signed data, parse and serialize the container, verify with the rules in §1.3
-- [ ] `tests/vectors/generate.sh`: creates keys of each type with `ssh-keygen`, signs fixed messages with `ssh-keygen -Y sign -n <ns>`, and writes the outputs
+- [ ] `tests/vectors/generate.sh`: creates keys of each type with `ssh-keygen`, signs fixed messages with `ssh-keygen -Y sign -n <ns>`, and writes the outputs. The outputs are **committed**, so tests on any OS don't need `ssh-keygen`
 - [ ] Tests: every vector verifies; wrong namespace, wrong key, flipped byte, SHA-1 RSA and a substituted embedded key all fail; fingerprints match `ssh-keygen -lf`
 
 **Done when:** all key types verify `ssh-keygen` signatures and reject every tampered case.
@@ -37,11 +52,15 @@ formats referenced as §n.
 
 - [ ] `ISshSigner { SshPublicKey PublicKey; ValueTask<byte[]> SignAsync(ReadOnlyMemory<byte> data) }`
 - [ ] `SshSigSigner`: wraps an `ISshSigner` and outputs an SSHSIG container for a namespace and message
-- [ ] `AgentClient`: list identities and sign over `$SSH_AUTH_SOCK` (§2), with the RSA SHA-512 flag
-- [ ] `FileKeySigner`: unencrypted `openssh-key-v1` Ed25519 first, then ECDSA and RSA
-- [ ] Tests: signatures produced by us verify with `ssh-keygen -Y verify` (an `allowed_signers` file is generated in the test). Agent tests run against a throwaway `ssh-agent -D -a <sock>` started by the test
+- [ ] `IAgentTransport` with `UnixSocketTransport` and `WindowsNamedPipeTransport`, selected as described in §2
+- [ ] `AgentClient`: list identities and sign (§2), with the RSA SHA-512 flag
+- [ ] `FileKeySigner`: unencrypted `openssh-key-v1` Ed25519 first, then ECDSA and RSA; on Unix, refuse key files readable by group or others
+- [ ] `IClientPaths`: per-OS default key directory and config directory (architecture platform table)
+- [ ] Tests: signatures produced by us verify with `ssh-keygen -Y verify` (an `allowed_signers` file is generated in the test). Agent tests run against a throwaway `ssh-agent -D -a <sock>` started by the test on Linux and macOS. Windows named-pipe tests are skipped unless the OpenSSH agent service is running. All tool-dependent tests skip when the tool is missing
+- [ ] Client CLI skeleton (`System.CommandLine`): `sshpoc keys` lists agent identities. First AOT publish of the real client
 
-**Done when:** `ssh-keygen` verifies our signatures from both the agent and the key file.
+**Done when:** `ssh-keygen` verifies our signatures from both the agent and the key file,
+and `sshpoc keys` works as an AOT binary on all three OSes.
 
 ---
 
@@ -52,7 +71,7 @@ formats referenced as §n.
 - [ ] Server: `SshSigAuthenticationHandler`, steps 1, 2, 6 and 7 of §3.3
 - [ ] Server endpoints: `GET /whoami` (returns the principal's claims), `POST /echo`
 - [ ] Client: `SshSigHandler : DelegatingHandler` that signs each outgoing request (§3.2)
-- [ ] Client CLI: `whoami`, `post <text>`, `keys` (lists agent identities)
+- [ ] Client CLI: `whoami`, `post <text>`. Responses are deserialized with a source-generated `JsonSerializerContext`
 - [ ] Temporarily, `tls-cert-sha256` is read from the client validation callback without pinning
 
 **Done when:** `sshpoc whoami` prints the key comment and fingerprint; an unknown key gets `401`.
@@ -88,7 +107,7 @@ formats referenced as §n.
 ## Phase 6: Two-way hub
 
 - [ ] SignalR hub at `/hub`, `[Authorize]`, with the methods in §5
-- [ ] Client `HubConnection`: WebSockets only, `SkipNegotiation`, signed upgrade, cert pin
+- [ ] Client `HubConnection`: WebSockets only, `SkipNegotiation`, signed upgrade, cert pin, JSON hub protocol with the source-generated context (no MessagePack)
 - [ ] Automatic reconnect that signs again on each attempt
 - [ ] `ConnectionRegistry` and abort on key removal
 - [ ] Client CLI: `chat` (interactive broadcast), `ticks <n>`, `upload <file>`
@@ -101,7 +120,7 @@ formats referenced as §n.
 ## Phase 7 (optional): Hub end-to-end encryption
 
 - [ ] Handshake messages and transcript (§6)
-- [ ] HKDF key schedule and AEAD framing with strict sequence numbers
+- [ ] HKDF key schedule and AEAD framing with strict sequence numbers; ChaCha20-Poly1305 or AES-256-GCM negotiated inside the signed transcript
 - [ ] `chat --e2e` mode
 - [ ] Tests: tampered frame, reordered frame, replayed frame and wrong transcript signature all close the connection
 
@@ -117,3 +136,5 @@ formats referenced as §n.
 - Alignment with RFC 9421 HTTP Message Signatures
 - In-band challenge-response hub auth as an alternative to the signed upgrade (comparison)
 - Signature verification cache or a short-lived session token to compare performance against per-request signing
+- Server AOT (`CreateSlimBuilder`, source-generated JSON, no strongly typed hubs) and server CI on macOS and Windows
+- Pageant support on Windows (its own named pipe or `WM_COPYDATA` protocol)
