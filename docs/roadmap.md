@@ -45,7 +45,7 @@ and Windows are waiting for the first CI run.
 - [ ] Public key text form parser (`type base64 [comment]`), used for `known_hosts` lines and for keys submitted to `POST /account/keys`. Reject option prefixes
 - [ ] `SshSignature`: parse and verify the signature blob per key type (§1.2), with ECDSA DER/P1363 conversion
 - [ ] `SshSig`: build the signed data, parse and serialize the container, verify with the rules in §1.3
-- [ ] `tests/vectors/generate.sh`: creates keys of each type with `ssh-keygen`, signs fixed messages with `ssh-keygen -Y sign -n <ns>`, and writes the outputs. The outputs are **committed**, so tests on any OS don't need `ssh-keygen`
+- [x] `tests/vectors/generate.sh`: creates keys of each type with `ssh-keygen`, signs fixed messages with `ssh-keygen -Y sign -n <ns>`, and writes the outputs. The outputs are **committed**, so tests on any OS don't need `ssh-keygen`. Currently 6 keys (Ed25519, ECDSA P-256/384/521, RSA 2048/3072) × 6 messages × 3 namespaces × 2 hashes = 216 signatures, each checked with `ssh-keygen -Y verify` during generation. `VectorSet` loads them in tests and `VectorIntegrityTests` guards the data (see `tests/vectors/README.md`)
 - [ ] Tests: every vector verifies; wrong namespace, wrong key, flipped byte, SHA-1 RSA and a substituted embedded key all fail; fingerprints match `ssh-keygen -lf`
 
 **Done when:** all key types verify `ssh-keygen` signatures and reject every tampered case.

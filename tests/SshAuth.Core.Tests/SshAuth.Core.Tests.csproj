@@ -12,4 +12,8 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\SshAuth.Core\SshAuth.Core.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- ssh-keygen test vectors (tests/vectors/README.md), copied next to the test binary. -->
+    <None Include="..\vectors\data\**" LinkBase="vectors" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

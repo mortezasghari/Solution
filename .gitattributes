@@ -1,4 +1,5 @@
 * text=auto
 *.sh text eol=lf
-# Test vectors contain signed bytes; never let git rewrite line endings.
-tests/vectors/** binary
+# Generated test vectors contain signed bytes; never let git rewrite line endings.
+tests/vectors/data/** binary
+tests/vectors/data/manifest.json text eol=lf diff
