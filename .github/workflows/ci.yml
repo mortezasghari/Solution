@@ -55,6 +55,55 @@ jobs:
           ./artifacts/${{ matrix.rid }}/sshpoc --version
           ./artifacts/${{ matrix.rid }}/sshpoc selftest --require-aot
 
+      # Roadmap 2.3/2.6: the native binary against a real agent on every OS. Linux and macOS run
+      # OpenSSH's ssh-agent on a Unix socket; Windows uses the OpenSSH agent service's named pipe.
+      - name: Start Windows OpenSSH agent service
+        if: matrix.run && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Set-Service -Name ssh-agent -StartupType Manual
+          Start-Service ssh-agent
+          Get-Service ssh-agent
+
+      - name: Agent interop
+        if: matrix.run
+        run: |
+          set -euo pipefail
+          bin="$PWD/artifacts/${{ matrix.rid }}/sshpoc"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            ossh=/c/Windows/System32/OpenSSH
+            keygen="$ossh/ssh-keygen.exe"; add="$ossh/ssh-add.exe"
+            tmp="$(cygpath -m "$RUNNER_TEMP")/agent"
+            unset SSH_AUTH_SOCK # so both ssh-add and sshpoc use \\.\pipe\openssh-ssh-agent
+          else
+            keygen=ssh-keygen; add=ssh-add
+            tmp="$(mktemp -d /tmp/sshpoc-ci-XXXXXX)" # short path: socket paths are capped at ~104 bytes
+            eval "$(ssh-agent -s -a "$tmp/agent.sock")" > /dev/null
+            trap 'kill "$SSH_AGENT_PID"' EXIT
+          fi
+          mkdir -p "$tmp"
+
+          for t in ed25519 ecdsa rsa; do
+            "$keygen" -q -t "$t" -N "" -C "ci-$t" -f "$tmp/id_$t"
+            "$add" "$tmp/id_$t"
+          done
+
+          echo "### sshpoc keys (${{ matrix.rid }})" >> "$GITHUB_STEP_SUMMARY"
+          "$bin" keys | tee "$tmp/keys.txt" | tee -a "$GITHUB_STEP_SUMMARY"
+
+          printf 'line1\r\nline2\0end' > "$tmp/msg"
+          for t in ed25519 ecdsa rsa; do
+            fp="$("$keygen" -l -E sha256 -f "$tmp/id_$t.pub" | awk '{print $2}')"
+            grep -qF "$fp" "$tmp/keys.txt" || { echo "sshpoc keys didn't list $t key $fp"; exit 1; }
+            echo "ci namespaces=\"sshpoc-request-v1\" $(cut -d' ' -f1,2 "$tmp/id_$t.pub" | tr -d '\r')" > "$tmp/allowed_$t"
+
+            "$bin" sign -n sshpoc-request-v1 --key "$fp" "$tmp/msg" > "$tmp/agent_$t.sig"
+            "$keygen" -Y verify -f "$tmp/allowed_$t" -I ci -n sshpoc-request-v1 -s "$tmp/agent_$t.sig" < "$tmp/msg"
+
+            "$bin" sign -n sshpoc-request-v1 --key-file "$tmp/id_$t" "$tmp/msg" > "$tmp/file_$t.sig"
+            "$keygen" -Y verify -f "$tmp/allowed_$t" -I ci -n sshpoc-request-v1 -s "$tmp/file_$t.sig" < "$tmp/msg"
+          done
+
       # Answers the roadmap question "which TLS version does the client negotiate on this OS?".
       # Informational only: the server isn't required to run on every OS.
       - name: TLS probe against local server (informational)

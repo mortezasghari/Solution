@@ -260,9 +260,11 @@ again.
 
 ### D8: Platform-specific code isolated behind interfaces
 Only the agent transport, default paths and file-permission handling differ by OS. They
-live behind small interfaces (`IAgentTransport`, `IClientPaths`) chosen with
-`OperatingSystem.IsWindows()` and similar checks at startup. No `#if`, so one codebase is
-analysed by AOT for every target.
+live behind `IAgentTransport` (Unix socket or named pipe, chosen by `AgentTransports.Select`)
+and `ClientPaths.Resolve(platform, environment, home)`. Both are pure functions of their
+inputs, so every OS's rules are tested on every OS, and `OperatingSystem.IsWindows()` and
+similar checks only feed those inputs at startup. No `#if`, so one codebase is analysed by
+AOT for every target.
 
 ### D9: AOT is a client constraint, not a server constraint
 The client must ship as a single native binary per platform with fast startup and no

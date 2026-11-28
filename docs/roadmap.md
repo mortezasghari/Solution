@@ -92,8 +92,14 @@ ChaCha20-Poly1305, pass on every platform. All runs used .NET 10.0.15.
 
 **Done when:** all key types verify `ssh-keygen` signatures and reject every tampered case.
 
-Status: **done** on linux-x64, with every item proven by its tagged tests. The other
-platforms are confirmed on the next CI run.
+Status: **done**. CI run 46081468619 (commit `d32fb86`) passed on all six client targets
+and the server job: 861 Core tests per platform and 872 on the server, nothing skipped
+(`ssh-keygen` interop also ran on Windows, which ships OpenSSH), and `selftest
+--require-aot` passed in every native binary.
+
+That run's predecessor failed on Windows only. CNG rejects an off-curve ECDSA point with
+`PlatformNotSupportedException` instead of `CryptographicException`, so a malformed key
+escaped as the wrong exception type. Now fixed: `SshFormatException` on every platform.
 
 Findings:
 - `ssh-keygen -O hashalg=sha256` also switches the RSA signature to `rsa-sha2-256`, so both RSA algorithms are covered by real vectors.
@@ -103,25 +109,42 @@ Findings:
 
 ## Phase 2: Signers (`SshAuth.Agent`)
 
-- [ ] **2.1** `ISshSigner { SshPublicKey PublicKey; ValueTask<SshSignature> SignAsync(ReadOnlyMemory<byte> data) }` and `SshSigSigner`, which wraps a signer and outputs an SSHSIG container for a namespace and message
-  Proof: `Roadmap=2.1` (for every signer and key type, the container verifies with `SshSig.Verify` and with `ssh-keygen -Y verify`; the namespace and hash parameters end up in the container; RSA always signs `rsa-sha2-512`)
-- [ ] **2.2** `IAgentTransport` with `UnixSocketTransport` and `WindowsNamedPipeTransport`, selected as described in §2
-  Proof: `Roadmap=2.2` (selection table: `SSH_AUTH_SOCK` set or unset × Windows or not; a missing socket gives a clear "no agent" error; a byte round trip over a real Unix socket)
-- [ ] **2.3** `AgentClient`: list identities and sign (§2), with the RSA SHA-512 flag
+- [x] **2.1** `ISshSigner { SshPublicKey PublicKey; ValueTask<SshSignature> SignAsync(ReadOnlyMemory<byte> data, CancellationToken) }` and `SshSigSigner.SignSshSigAsync`, which wraps any signer and outputs an SSHSIG container for a namespace and message. The container is verified against the signer's public key before it's returned, so a misbehaving signer fails at the client, not the server
+  Proof: `Roadmap=2.1` (for the key-file signer, the real agent and the fake agent, with every key type and both hashes, the container verifies with `SshSig.Verify` and with `ssh-keygen -Y verify`, and RSA uses `rsa-sha2-512`; a signer that returns a corrupt signature or signs with another key raises `SignerException`)
+- [x] **2.2** `IAgentTransport` with `UnixSocketTransport` and `NamedPipeTransport` (the Windows OpenSSH agent pipe), selected as described in §2. Unreachable or invalid endpoints raise `AgentUnavailableException`
+  Proof: `Roadmap=2.2` (selection table: `SSH_AUTH_SOCK` set, empty or unset × Windows or not; a missing socket, an overlong socket path and a missing pipe are all "agent unavailable", not crashes; a full exchange over a real Unix socket and over a real named pipe, which .NET also supports on Unix, so it's tested on every OS); CI step "Agent interop" (the real Windows agent service over its pipe)
+- [x] **2.3** `AgentClient`: list identities and sign (§2), with the RSA SHA-512 flag. Identities of types this project can't use (certificates, FIDO, DSA) are listed but not signable
   Proof: `Roadmap=2.3`:
-  - against an in-process fake agent: request framing is byte-exact, flag 4 is sent for RSA, `SSH_AGENT_FAILURE` becomes a typed error, and truncated or oversized frames are rejected
-  - against a real `ssh-agent -D -a <sock>` loaded with the vector keys (Linux and macOS): all identities are listed, and every key's signature verifies
+  - against an in-process fake agent that behaves like OpenSSH's, including SHA-1 when no RSA flag is sent:
+    - request frames are byte-exact, and flag 4 is sent for RSA only
+    - all three failure codes (5, 30, 102) and an unknown key become `AgentFailureException`
+    - a SHA-1 `ssh-rsa` reply is rejected
+    - zero-length, oversized and truncated frames, unexpected types, malformed identity lists and sign responses, and a dropped connection are all `AgentProtocolException`
+  - against a real `ssh-agent -D -a <sock>` with all six vector keys (Linux and macOS): every key is listed and every signature verifies
 
   CI step "Agent interop"
-- [ ] **2.4** `FileKeySigner`: unencrypted `openssh-key-v1` Ed25519, ECDSA and RSA; on Unix, refuse key files readable by group or others
-  Proof: `Roadmap=2.4` (all six vector private keys load, and each signature verifies with the matching `.pub`; these are rejected with clear errors: passphrase-protected keys, mode 0644 on Unix, a checkint mismatch, a private part that doesn't match its public key, and an unknown cipher)
-- [ ] **2.5** `IClientPaths`: per-OS default key directory and config directory (architecture platform table)
-  Proof: `Roadmap=2.5` (defaults per OS, with the `XDG_CONFIG_HOME` and `APPDATA` overrides, tested through injected OS and environment)
-- [ ] **2.6** Client CLI skeleton (`System.CommandLine`): `sshpoc keys` lists agent identities. First AOT publish of the real client
-  Proof: `Roadmap=2.6` (command output for a fake agent with 0, 1 or several keys, and for no agent); CI step "Agent interop" (the native binary lists a real agent's keys)
+- [x] **2.4** `FileKeySigner`: unencrypted `openssh-key-v1` Ed25519, ECDSA and RSA. On Unix, key files accessible by group or others are refused. Every loaded key is checked by signing and verifying with its public half
+  Proof: `Roadmap=2.4` (all six vector keys load with the right fingerprint and comment, and sign; these are refused with clear errors: passphrase-protected keys, both crafted and a real one from `ssh-keygen -N`, an unknown cipher, a KDF on an unencrypted key, group/other permissions on Unix, a check-byte mismatch, a swapped outer public key, a tampered private scalar or exponent, a mismatched embedded Ed25519 public key, bad padding, multiple keys, and PEM, public-key or garbage files; CRLF files load)
+- [x] **2.5** `ClientPaths`: per-OS default key directory, config directory, `known_hosts`, `sessions.json` and default key files (architecture platform table). It's resolved from explicit platform, environment and home inputs, so each OS's rules are tested on every OS
+  Proof: `Roadmap=2.5` (Linux defaults and the `XDG_CONFIG_HOME` rules: absolute only, trailing slash, empty; macOS ignores XDG; Windows `APPDATA` and its fallback; the current user's paths are rooted and match the running OS)
+- [x] **2.6** Client CLI (`System.CommandLine`): `sshpoc keys` lists agent identities in `ssh-add -l` format and exit codes (0 listed, 1 empty, 2 no agent). `sshpoc sign -n <ns> [--key <fp> | --key-file <path>] [--hash] [file]` writes an armored SSHSIG like `ssh-keygen -Y sign`, so signing inside the native binary can be checked by OpenSSH
+  Proof: `Roadmap=2.6` (`keys` with 0, 1 or several keys, an unsupported identity, no agent, an unreachable agent and a misbehaving agent; `sign` with the only key, selection by fingerprint, an ambiguous or unknown key, a key file with no agent, output accepted by `ssh-keygen`, conflicting options, a missing file, a bad hash); CI step "Agent interop" (the native binary lists a real agent's keys on Linux, macOS and Windows, and `ssh-keygen -Y verify` accepts its agent and key-file signatures for Ed25519, ECDSA and RSA)
 
 **Done when:** `ssh-keygen` verifies our signatures from both the agent and the key file,
 and `sshpoc keys` works as an AOT binary on all three OSes.
+
+Status: **done on linux-x64**: 991/991 tests with nothing skipped, including the real
+`ssh-agent`. The "Agent interop" script passes locally against OpenSSH's agent. The
+Windows named-pipe agent and macOS are proven by the CI step on the next run.
+
+Findings:
+- An overlong `SSH_AUTH_SOCK` (more than 108 bytes on Linux, 104 on macOS) made .NET throw
+  `ArgumentOutOfRangeException` from `UnixDomainSocketEndPoint`, which crashed the CLI. It's
+  now reported as "agent unavailable". Tests and CI keep socket paths under `/tmp` for the
+  same reason.
+- A scripted fake agent must close the connection after a malformed reply, or the client
+  waits forever. Agent I/O deliberately has no timeout, because a real agent may wait for a
+  hardware touch. So agent tests bound themselves with `TestTimeout` (15 seconds).
 
 ---
 

@@ -17,4 +17,7 @@
     <ProjectReference Include="..\SshAuth.Core\SshAuth.Core.csproj" />
     <ProjectReference Include="..\SshAuth.Agent\SshAuth.Agent.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="SshAuth.Core.Tests" />
+  </ItemGroup>
 </Project>
