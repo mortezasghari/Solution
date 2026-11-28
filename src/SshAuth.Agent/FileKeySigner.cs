@@ -173,9 +173,20 @@ public sealed class FileKeySigner : ISshSigner, IDisposable
                 throw new KeyFileException($"{source}: the private key's public part doesn't match the file's public key");
             }
 
-            // Proves the private scalar/exponent actually belongs to the public key.
+            // Proves the private scalar/exponent actually belongs to the public key. Some backends
+            // (Apple) throw instead of producing a bad signature when the private key is inconsistent.
             var probe = RandomNumberGenerator.GetBytes(32);
-            if (!key.PublicKey.Verify(probe, key.Sign(probe)))
+            bool matches;
+            try
+            {
+                matches = key.PublicKey.Verify(probe, key.Sign(probe));
+            }
+            catch (CryptographicException ex)
+            {
+                throw new KeyFileException($"{source}: the private key doesn't match its public key ({ex.Message})", ex);
+            }
+
+            if (!matches)
             {
                 throw new KeyFileException($"{source}: the private key doesn't match its public key");
             }
@@ -354,12 +365,26 @@ public sealed class FileKeySigner : ISshSigner, IDisposable
             var modulusLength = n.Length;
             var halfLength = (modulusLength + 1) / 2;
 
+            var nValue = new BigInteger(n, isUnsigned: true, isBigEndian: true);
+            var eValue = new BigInteger(e, isUnsigned: true, isBigEndian: true);
             var dValue = new BigInteger(d, isUnsigned: true, isBigEndian: true);
             var pValue = new BigInteger(p, isUnsigned: true, isBigEndian: true);
             var qValue = new BigInteger(q, isUnsigned: true, isBigEndian: true);
+            var iqmpValue = new BigInteger(iqmp, isUnsigned: true, isBigEndian: true);
             if (pValue <= BigInteger.One || qValue <= BigInteger.One)
             {
                 throw new KeyFileException("rsa private key has invalid primes");
+            }
+
+            // Check consistency explicitly. Backends differ in which components they use (Windows CNG
+            // signs from p and q and ignores d), so a sign-and-verify probe alone would accept a
+            // corrupt d on one OS and reject it on another.
+            var lambda = (pValue - 1) / BigInteger.GreatestCommonDivisor(pValue - 1, qValue - 1) * (qValue - 1);
+            if (pValue * qValue != nValue
+                || (qValue * iqmpValue) % pValue != BigInteger.One
+                || (eValue * dValue) % lambda != BigInteger.One)
+            {
+                throw new KeyFileException("rsa private key components are inconsistent (n != p*q, bad iqmp, or bad d)");
             }
 
             var parameters = new RSAParameters

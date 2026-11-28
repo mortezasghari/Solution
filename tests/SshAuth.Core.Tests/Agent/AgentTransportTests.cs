@@ -47,7 +47,16 @@ public class AgentTransportTests
     [Fact]
     public async Task Missing_pipe_is_agent_unavailable()
     {
-        var transport = new NamedPipeTransport("sshpoc-missing-" + Guid.NewGuid().ToString("N"), connectTimeoutMs: 200);
+        var transport = new NamedPipeTransport("sm" + Guid.NewGuid().ToString("N")[..8], connectTimeoutMs: 200);
+
+        await Assert.ThrowsAsync<AgentUnavailableException>(() => transport.ConnectAsync(TestTimeout.Token).AsTask());
+    }
+
+    [Fact]
+    public async Task Overlong_pipe_name_is_agent_unavailable_not_a_crash()
+    {
+        // Found on macOS CI: pipes become sockets under the (long) $TMPDIR there.
+        var transport = new NamedPipeTransport(new string('p', 300), connectTimeoutMs: 200);
 
         await Assert.ThrowsAsync<AgentUnavailableException>(() => transport.ConnectAsync(TestTimeout.Token).AsTask());
     }

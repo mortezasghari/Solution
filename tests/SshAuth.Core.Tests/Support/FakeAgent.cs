@@ -56,7 +56,8 @@ internal sealed class FakeAgent : IAsyncDisposable
 
     public static FakeAgent OnNamedPipe()
     {
-        var name = "sshpoc-test-" + Guid.NewGuid().ToString("N");
+        // Short: on Unix the pipe becomes a socket under $TMPDIR (long on macOS; limit 104 bytes).
+        var name = "sp" + Guid.NewGuid().ToString("N")[..8];
         var agent = new FakeAgent(new NamedPipeTransport(name), null, null, name);
         agent._tasks.Add(agent.AcceptPipesAsync());
         return agent;

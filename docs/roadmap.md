@@ -145,6 +145,16 @@ Findings:
 - A scripted fake agent must close the connection after a malformed reply, or the client
   waits forever. Agent I/O deliberately has no timeout, because a real agent may wait for a
   hardware touch. So agent tests bound themselves with `TestTimeout` (15 seconds).
+- From the first CI run (46085976558), which failed on macOS and Windows:
+  - **macOS:** .NET implements named pipes as Unix sockets under `$TMPDIR`
+    (`/var/folders/…/T/CoreFxPipe_<name>`), so long pipe names exceed the 104-byte limit.
+    `NamedPipeTransport` now reports this as "agent unavailable", and test pipe names are short.
+  - **macOS:** signing with an inconsistent RSA key throws `CryptographicException` instead
+    of producing a bad signature. The load-time check now catches it.
+  - **Windows:** CNG signs RSA from `p` and `q` and ignores `d`, so a file with a corrupt `d`
+    passed the sign-and-verify check. RSA keys are now validated explicitly (`n = p·q`,
+    `q·iqmp ≡ 1 mod p`, `e·d ≡ 1 mod λ(n)`), so acceptance doesn't depend on the OS. Tests
+    cover tampered `d`, `iqmp`, `p` and `q`.
 
 ---
 

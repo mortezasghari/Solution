@@ -63,8 +63,10 @@ public sealed class NamedPipeTransport(string pipeName = NamedPipeTransport.Open
             await pipe.ConnectAsync(connectTimeoutMs, cancellationToken).ConfigureAwait(false);
             return pipe;
         }
-        catch (Exception ex) when (ex is TimeoutException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is TimeoutException or IOException or UnauthorizedAccessException or ArgumentException)
         {
+            // ArgumentException: on Unix, .NET maps pipes to sockets under $TMPDIR, whose path can
+            // exceed the socket path limit (macOS: 104 bytes).
             await pipe.DisposeAsync().ConfigureAwait(false);
             throw new AgentUnavailableException($"can't connect to ssh-agent at {Description}: {ex.Message}", ex);
         }

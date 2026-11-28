@@ -121,7 +121,10 @@ public sealed class FileKeySignerTests : IDisposable
     [InlineData("ed25519", 1)] // seed||pk: changing the seed changes the derived public key
     [InlineData("ecdsa-p256", 2)] // private scalar d
     [InlineData("ecdsa-p521", 2)]
-    [InlineData("rsa-2048", 2)] // private exponent d
+    [InlineData("rsa-2048", 2)] // private exponent d (Windows CNG ignores d when signing: found on CI)
+    [InlineData("rsa-2048", 3)] // iqmp
+    [InlineData("rsa-3072", 4)] // p
+    [InlineData("rsa-3072", 5)] // q
     public void Private_key_that_does_not_belong_to_the_public_key_is_refused(string keyName, int field)
     {
         var file = OpenSshKeyFile.Parse(VectorText(keyName));
