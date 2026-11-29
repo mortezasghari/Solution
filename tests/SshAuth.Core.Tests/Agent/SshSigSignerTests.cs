@@ -1,4 +1,5 @@
 using SshAuth.Agent;
+using SshAuth.KeyFile;
 using SshAuth.Core.Ssh;
 using SshAuth.Core.Tests.Support;
 using SshAuth.Core.Tests.Vectors;

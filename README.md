@@ -7,15 +7,17 @@ without using the SSH protocol itself.
   (ASP.NET Core Identity), add your SSH public keys to it, then optionally turn password
   login off for that account.
 - **Client identity:** every SSH-key request is signed with the user's private key (via
-  `ssh-agent` or a key file) and checked against the keys on the account. Password logins
+  `ssh-agent` only: the client never loads a private key) and checked against the keys on the account. Password logins
   get a short-lived Identity bearer token.
 - **Server identity:** the server has its own SSH host key. The client pins it in a
   `known_hosts` file the first time it connects (trust on first use).
 - **Two-way communication:** a SignalR hub. The connection is authenticated once, at the
   WebSocket upgrade, and then reused.
 - **Transport:** TLS 1.3 for everything. Signatures are tied to the TLS certificate so a
-  captured signature can't be relayed. There's an optional end-to-end encryption layer
-  on the hub as a learning exercise.
+  captured signature can't be relayed.
+- **End-to-end encrypted chat:** 1:1 chat using the Signal protocol (X3DH plus Double
+  Ratchet). The server only stores public keys and ciphertext. Each device's chat keys are
+  certified by one of the account's SSH keys, and contacts are pinned like `known_hosts`.
 - **Platforms:** the **client** must run on Linux, macOS and Windows and be published as a
   **Native AOT** binary. The server is a normal ASP.NET Core app; cross-platform and AOT
   support there is welcome but not required.
@@ -25,9 +27,9 @@ without using the SSH protocol itself.
 | Document | Contents |
 |---|---|
 | [docs/architecture.md](docs/architecture.md) | Goals, threat model, components, design decisions |
-| [docs/protocol.md](docs/protocol.md) | Wire formats: SSHSIG, request signing, host proof, hub auth, E2E handshake |
+| [docs/protocol.md](docs/protocol.md) | Wire formats: SSHSIG, request signing, host proof, hub auth, accounts, end-to-end encrypted chat |
 | [docs/roadmap.md](docs/roadmap.md) | Phased implementation steps with acceptance criteria |
 
 ## Status
 
-Planning. See [docs/roadmap.md](docs/roadmap.md).
+Phases 0–2 done (core crypto, ssh-agent and key-file signers, green on all client platforms). Next: phase 3. See [docs/roadmap.md](docs/roadmap.md).

@@ -5,9 +5,10 @@ using SshAuth.Core.Ssh;
 namespace SshAuth.Client.Commands;
 
 /// <summary>
-/// <c>sshpoc sign -n &lt;namespace&gt; [--key &lt;fp&gt; | --key-file &lt;path&gt;] [file]</c>: writes an armored SSHSIG
+/// <c>sshpoc sign -n &lt;namespace&gt; [--key &lt;fp&gt;] [file]</c>: signs through ssh-agent and writes an armored SSHSIG
 /// to stdout, the same as <c>ssh-keygen -Y sign</c>, so its output can be checked with
 /// <c>ssh-keygen -Y verify</c>. Used by CI to prove signing works inside the native binary.
+/// There is deliberately no key-file option: the client never loads an SSH private key (roadmap 2.7).
 /// </summary>
 internal static class SignCommand
 {
@@ -15,10 +16,9 @@ internal static class SignCommand
     {
         var ns = new Option<string>("--namespace", "-n") { Description = "SSHSIG namespace, e.g. sshpoc-request-v1", Required = true };
         var key = new Option<string?>("--key") { Description = "Agent key to use, by fingerprint (SHA256:…)" };
-        var keyFile = new Option<string?>("--key-file") { Description = "Unencrypted OpenSSH private key file instead of the agent" };
         var hash = new Option<string>("--hash") { Description = "sha512 (default) or sha256", DefaultValueFactory = _ => SshSig.HashSha512 };
         var file = new Argument<string?>("file") { Description = "Message file (default: stdin)", Arity = ArgumentArity.ZeroOrOne };
-        var command = new Command("sign", "Sign a message as SSHSIG (like ssh-keygen -Y sign)") { ns, key, keyFile, hash, file };
+        var command = new Command("sign", "Sign a message as SSHSIG (like ssh-keygen -Y sign)") { ns, key, hash, file };
 
         command.SetAction(async (parse, ct) =>
         {
@@ -37,7 +37,7 @@ internal static class SignCommand
             }
 
             return await RunAsync(
-                new SignRequest(parse.GetValue(ns)!, parse.GetValue(key), parse.GetValue(keyFile), parse.GetValue(hash)!, message),
+                new SignRequest(parse.GetValue(ns)!, parse.GetValue(key), parse.GetValue(hash)!, message),
                 AgentTransports.FromEnvironment(),
                 Console.Out,
                 Console.Error,
@@ -46,7 +46,7 @@ internal static class SignCommand
         return command;
     }
 
-    internal sealed record SignRequest(string Namespace, string? KeyFingerprint, string? KeyFile, string HashAlgorithm, byte[] Message);
+    internal sealed record SignRequest(string Namespace, string? KeyFingerprint, string HashAlgorithm, byte[] Message);
 
     internal static async Task<int> RunAsync(SignRequest request, IAgentTransport? transport, TextWriter stdout, TextWriter stderr, CancellationToken cancellationToken)
     {
@@ -56,21 +56,14 @@ internal static class SignCommand
             return 2;
         }
 
-        if (request.KeyFile is not null && request.KeyFingerprint is not null)
-        {
-            await stderr.WriteLineAsync("use either --key or --key-file, not both");
-            return 2;
-        }
-
         try
         {
-            using var fileSigner = request.KeyFile is null ? null : FileKeySigner.Load(request.KeyFile);
-            var signer = fileSigner ?? await SelectAgentSignerAsync(transport, request.KeyFingerprint, cancellationToken);
+            var signer = await SelectAgentSignerAsync(transport, request.KeyFingerprint, cancellationToken);
             var container = await signer.SignSshSigAsync(request.Namespace, request.Message, request.HashAlgorithm, cancellationToken);
             await stdout.WriteAsync(container.ToArmored());
             return 0;
         }
-        catch (Exception ex) when (ex is KeyFileException or AgentException or SignerException or SelectionException)
+        catch (Exception ex) when (ex is AgentException or SignerException or SelectionException)
         {
             await stderr.WriteLineAsync(ex.Message);
             return 1;
@@ -81,7 +74,7 @@ internal static class SignCommand
     {
         if (transport is null)
         {
-            throw new SelectionException($"no ssh-agent configured (set {AgentTransports.SshAuthSockVariable}), and no --key-file given");
+            throw new SelectionException($"no ssh-agent configured (set {AgentTransports.SshAuthSockVariable}); the client signs only through ssh-agent");
         }
 
         var client = new AgentClient(transport);

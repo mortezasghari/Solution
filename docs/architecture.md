@@ -19,6 +19,12 @@
     SSH keys to it (like `~/.ssh/authorized_keys`), and turn password login off for the
     account once a key works. Built on **ASP.NET Core Identity**. See
     [Account lifecycle](#account-lifecycle).
+11. **End-to-end encrypted 1:1 chat:** the server is only a directory of public keys and a
+    mailbox for ciphertext. Messages use the Signal protocol (X3DH plus Double Ratchet) for
+    forward secrecy and recovery after a compromise. Each device's chat keys are certified
+    by one of the account's SSH keys, and the client pins contacts' keys like `known_hosts`,
+    so a server that substitutes keys is caught. See [D14–D17](#d14-chat-identity-is-rooted-in-the-accounts-ssh-keys)
+    and protocol §9.
 
 ## Non-goals
 
@@ -30,6 +36,14 @@
   password login and loses every key has lost the account. That's how SSH behaves too.
 - No two-factor authentication for passwords (Identity supports it, but it's out of scope).
 - Not production hardened. This is a proof of concept.
+- Chat:
+  - **Hiding metadata isn't a goal.** The server sees who messages whom, when, and roughly
+    how much. Padding hides exact message lengths, but that's all.
+  - No group chat. 1:1 only; a single conversation still spans every device on both accounts.
+  - No message history on a new device. It sees only messages sent after it joins.
+  - No encryption at rest beyond file mode 0600. A stolen unlocked device is out of scope.
+  - Messages can be dropped or delayed by the server. That's an availability problem, not
+    a confidentiality one, and the client doesn't try to detect it.
 
 ## Account lifecycle
 
@@ -68,6 +82,10 @@ Rules enforced by the server:
   connections using that key for the third.
 - **R6:** Server-wide switches, like `sshd_config`: `AllowRegistration` and
   `PasswordAuthentication`. The second turns password login off for every account.
+- **R7:** Removing an SSH key also removes every chat device that key certified, along with
+  their queued messages. An account needs at least one SSH key to set up a chat device.
+  After that, the device's own keys do the chat crypto, so the account can use chat over a
+  password session too.
 
 ## Threat model
 
@@ -88,7 +106,15 @@ Rules enforced by the server:
 | **Locking yourself out** | R3 and R4 |
 | Removed key keeps a long-lived hub connection | Removing a key aborts that key's hub connections (R5) |
 | Stolen private key | Out of scope. Recommend `ssh-agent` with a passphrase or a hardware key |
-| TLS-terminating proxy reading hub traffic | Optional end-to-end encryption on the hub (roadmap phase 8) |
+| TLS-terminating proxy reading hub traffic | The certificate pin refuses any certificate the host key didn't prove. Chat content is end-to-end encrypted anyway |
+| **Server (or a database leak) reads chat messages** | Signal protocol between devices. The server stores only ciphertext and deletes it once delivered |
+| **Server substitutes a contact's keys** | Device certificates signed by SSH keys; contacts pinned in `known_contacts`; `chat verify` against a fingerprint obtained out of band |
+| **Server adds a key or device to a contact's account** | A new SSH key on a pinned contact blocks sending until the user runs `chat trust`. New devices must carry a certificate from a pinned key |
+| **Server hides one of the recipient's devices** | Every device gets its own copy, and the server rejects a send whose device set doesn't match. The client can't detect a server that lies about the device list |
+| **A device key is stolen later** | Forward secrecy: message keys are deleted after use. One-time prekeys are deleted on both sides |
+| **A device's current state is stolen** | Recovery: the next Diffie-Hellman ratchet step, at the peer's next reply, locks the attacker out again |
+| **Message length leaks content** | Plaintext is padded to a multiple of 256 bytes |
+| **Replayed or reordered chat messages** | Ratchet message keys work only once; envelope ids are de-duplicated; skipped keys are limited |
 
 ## Components
 
@@ -100,10 +126,12 @@ Rules enforced by the server:
 │   │                  SshSig signature or Bearer token  │         │
 │   └── HubConnection ── same auth on WebSocket upgrade ─┤         │
 │                                                        ▼         │
-│ ISshSigner: AgentSigner (Unix socket | pipe) | FileKeySigner     │
+│ ISshSigner: AgentSigner only (Unix socket | pipe)                │
 │ KnownHostsStore (<config dir>/known_hosts)                       │
 │ SessionStore    (<config dir>/sessions.json, password tokens)    │
 │ Certificate pinning (validation callback)                        │
+│ Chat: DeviceStore, SessionStore (ratchets), KnownContactsStore   │
+│       (<config dir>/chat/<authority>/<username>/, mode 0600)     │
 └──────────────────────────────┬───────────────────────────────────┘
                                │ TLS 1.3
 ┌──────────────────────────────▼──────── Server (ASP.NET Core) ────┐
@@ -116,9 +144,11 @@ Rules enforced by the server:
 │ Endpoints: /auth/*, /account/*, /whoami, /.well-known/sshpoc/*   │
 │ SignalR hub: /hub ([Authorize], ConnectionRegistry for revoke)   │
 │ HostKey (server's own SSH key, used to sign host proofs)         │
+│ Chat directory (devices, prekeys) and mailbox (ciphertext only)  │
 └──────────────────────────────────────────────────────────────────┘
 
 Shared: SshAuth.Core (wire format, public keys, fingerprints, SSHSIG, canonical request)
+        SshAuth.Chat (device certificates, X3DH, Double Ratchet, envelopes)
 ```
 
 ### Solution layout
@@ -129,8 +159,10 @@ Directory.Build.props          # net10.0, nullable, warnings as errors
 Directory.Packages.props       # central package versions
 src/
   SshAuth.Core/                # no ASP.NET dependency
-  SshAuth.Agent/               # ISshSigner, ssh-agent client, key-file signer
+  SshAuth.Agent/               # ISshSigner, ssh-agent client, client paths
+  SshAuth.KeyFile/             # OpenSSH private-key files: server host key and tests only, never the client
   SshAuth.Contracts/           # request/response DTOs + source-generated JSON context (shared, AOT-safe)
+  SshAuth.Chat/                # chat crypto: device certs, X3DH, Double Ratchet, envelopes (no network)
   SshAuth.Server/              # ASP.NET Core app (Identity, EF Core, SignalR)
   SshAuth.Client/              # console app
 tests/
@@ -146,7 +178,7 @@ tests/
 | Project | Linux / macOS / Windows | Native AOT |
 |---|---|---|
 | `SshAuth.Client` | **Required** | **Required** (`PublishAot=true`) |
-| `SshAuth.Core`, `SshAuth.Agent`, `SshAuth.Contracts` (used by the client) | **Required** | **Required** (`IsAotCompatible=true`) |
+| `SshAuth.Core`, `SshAuth.Agent`, `SshAuth.Contracts`, `SshAuth.Chat` (used by the client) | **Required** | **Required** (`IsAotCompatible=true`) |
 | `SshAuth.Server` | Nice to have | Nice to have, not a goal |
 
 Because the server references `SshAuth.Core` and `SshAuth.Contracts`, those stay
@@ -183,7 +215,7 @@ Target runtime identifiers for the client: `linux-x64`, `linux-arm64`, `osx-arm6
 | ssh-agent transport | Unix socket `$SSH_AUTH_SOCK` | Unix socket `$SSH_AUTH_SOCK` (launchd) | Named pipe `\\.\pipe\openssh-ssh-agent`; a Unix socket if `SSH_AUTH_SOCK` is set (e.g. Git Bash) |
 | Default key dir | `~/.ssh` | `~/.ssh` | `%USERPROFILE%\.ssh` |
 | Client config dir (`known_hosts`, `sessions.json`) | `$XDG_CONFIG_HOME/sshpoc` or `~/.config/sshpoc` | `~/.config/sshpoc` | `%APPDATA%\sshpoc` |
-| Private key and `sessions.json` permissions | Key files: refuse if group/other readable (like OpenSSH). `sessions.json`: written with mode 0600 | Same | Skipped (the profile directory's ACLs apply) |
+| Private files | `sessions.json` and the chat files: written with mode 0600. (The server's and tests' key-file loader refuses group/other-readable keys, like OpenSSH) | Same | Skipped (the profile directory's ACLs apply) |
 | Crypto backend under .NET | OpenSSL | Apple Security / CryptoKit | CNG |
 | TLS (measured in CI, .NET 10) | 1.3 | **1.2** (`ECDHE-ECDSA-AES256-GCM`) | 1.3 |
 | `ChaCha20Poly1305.IsSupported` (measured in CI) | Yes | Yes | Yes (Windows 11 / Server 2025 runners) |
@@ -194,8 +226,9 @@ Consequences:
 - Signed text always uses `\n` explicitly, never `Environment.NewLine`.
 - The minimum TLS version is 1.2. The security design (host proof plus certificate
   pinning) doesn't depend on 1.3.
-- Phase 8 encryption uses ChaCha20-Poly1305 when supported and falls back to AES-256-GCM.
-  The choice is part of the signed handshake.
+- Chat (§9) uses AES-256-GCM only. It is available on every client platform, and a single
+  fixed suite means there's nothing to negotiate or downgrade. The envelope's version byte
+  leaves room to change it later.
 - Test vectors are committed to the repo, with a `.gitattributes` that marks them binary,
   so Windows CRLF conversion can't corrupt signed messages. Tests that need `ssh-keygen`
   or `ssh-agent` are skipped when the tool isn't available.
@@ -212,7 +245,11 @@ under a **namespace**. We use it instead of a custom format because:
 ### D2: Sign with `ssh-agent`
 The client asks the agent to sign and never handles private key material. Passphrases,
 hardware keys and third-party agents (1Password, Bitwarden, gpg-agent) work without extra
-code. A key-file signer (unencrypted OpenSSH keys only) is a fallback for tests and CI.
+code. **The client never loads an SSH private key.** The key-file signer (unencrypted
+OpenSSH keys) lives in its own assembly, `SshAuth.KeyFile`. Only the server, for its host
+key, and the tests use it. The client doesn't reference it, so the code isn't even in the
+native binary (roadmap 2.7). The only private keys in the client are its X25519 chat keys
+(D14), which can't sign.
 
 ### D3: SSH keys sign every request; passwords get a short-lived token
 - **SSH key:** every request carries its own signature. This is the point of the
@@ -243,11 +280,13 @@ again.
 | `sshpoc-request-v1` | client | HTTP request (REST and hub upgrade) |
 | `sshpoc-enroll-v1` | client | Proof of possession when adding a key to an account |
 | `sshpoc-host-v1` | server | Host proof |
-| `sshpoc-e2e-v1` | both | Optional hub E2E handshake transcript |
+| `sshpoc-chat-device-v1` | client (an account SSH key, via the agent) | Chat device certificate (§9.2) |
+| `sshpoc-chat-spk-v1` | client (an account SSH key, via the agent) | Chat signed prekey (§9.3) |
+| `sshpoc-e2e-v1` | both | Deferred hub E2E handshake (§6, roadmap ideas) |
 
 ### D7: Crypto libraries
 - RSA, ECDSA, SHA-2, HKDF, AES-GCM and ChaCha20-Poly1305 come from the .NET base library.
-- Ed25519 (and X25519 for phase 8) come from **BouncyCastle.Cryptography** (low-level
+- Ed25519 (and X25519 for chat) come from **BouncyCastle.Cryptography** (low-level
   `Org.BouncyCastle.Math.EC.Rfc8032.Ed25519` / `Rfc7748.X25519` APIs). Decided in phase 0:
   - neither .NET 10 nor .NET 11 has built-in Ed25519/X25519
   - both NSec and BouncyCastle AOT-publish without warnings and pass sign/verify/tamper
@@ -341,6 +380,51 @@ still unexpired, because disabling the password rotates the security stamp.
 
 `--auth key|password` forces one method.
 
+### D14: Chat identity is rooted in the account's SSH keys
+SSH keys can only sign. `ssh-agent` won't do Diffie-Hellman with them, and RSA and ECDSA
+keys aren't key-agreement keys anyway. So each client device generates its own chat keys,
+**X25519 only**. Signing and key agreement stay separate:
+- **signing** is always an SSH key in ssh-agent
+- **key agreement** is always the device's X25519 keys, which never sign
+
+One of the account's SSH keys signs a **device certificate** over the identity key, once,
+and it also signs each weekly signed prekey, all through the agent. Signal instead signs
+prekeys with the identity key (XEdDSA). We avoid that, so the client holds no signing key
+at all (roadmap 2.7). Contacts therefore
+trust a device because they trust the account's SSH key fingerprint, the same fingerprint
+people already publish (for example on GitHub) and that phase 5 enrols.
+
+### D15: The Signal protocol, composed from existing primitives
+We implement X3DH and the Double Ratchet as specified by Signal (Marlinspike and Perrin).
+Simpler "sealed box" messages would also be end to end, but a stolen device key would then
+reveal every past message. The ratchet adds forward secrecy and recovery after a
+compromise, which is the point for privacy. Primitives:
+- X25519 from BouncyCastle (D7); signatures are SSHSIG through the agent (D14)
+- HKDF-SHA256, HMAC-SHA256 and AES-256-GCM from .NET
+
+Every derivation has its own `sshpoc-chat-*-v1` info string. Nothing is home-made below
+the composition level. There are no official test vectors for this exact composition, so
+the proofs are:
+- both sides of every exchange agree
+- every tampered input fails
+- forward secrecy and recovery are demonstrated
+- known-answer vectors are recorded once to catch regressions
+
+### D16: A session per pair of devices, with fan-out
+As in Signal's Sesame design, a message to bob is encrypted separately for each of bob's
+devices *and* each of the sender's other devices, so your other devices see what you sent.
+The server rejects a send whose device set doesn't exactly match its current list (`409`
+with the missing and extra devices). The client then fetches bundles for new devices and
+verifies them, or drops sessions for removed ones, and retries.
+
+### D17: The server is untrusted for chat
+For chat, the server is only a directory (device certificates, signed prekeys, one-time
+prekeys) and a mailbox (opaque envelopes, deleted on ack or after 30 days). It verifies
+device certificates and prekey signatures, but only to reject garbage early. The client
+verifies everything itself and never relies on the server's checks. The server sets the
+`from` fields of an envelope from the authenticated caller, but cryptographic sender
+authentication comes from X3DH and the ratchet, not from those fields.
+
 ## Configuration
 
 Server (`appsettings.json`):
@@ -358,13 +442,20 @@ Server (`appsettings.json`):
     "AllowRegistration": true,
     "PasswordAuthentication": true,
     "AccessTokenLifetime": "00:15:00",
-    "RefreshTokenLifetime": "7.00:00:00"
+    "RefreshTokenLifetime": "7.00:00:00",
+    "Chat": {
+      "MaxDevicesPerAccount": 10,
+      "MaxOneTimePrekeysPerDevice": 200,
+      "MaxEnvelopeBytes": 65536,
+      "EnvelopeTtl": "30.00:00:00"
+    }
   }
 }
 ```
 
 Client (command-line options with defaults):
 - `--server https://localhost:5001`
-- `--key SHA256:…` selects an agent identity by fingerprint, or `--key-file ~/.ssh/id_ed25519`
+- `--key SHA256:…` selects an agent identity by fingerprint. There's no key-file option;
+  add the key to the agent (`ssh-add`) instead
 - `--auth auto|key|password` (default `auto`, see D13)
 - `--known-hosts <client config dir>/known_hosts` (per-OS default, see the platform table)

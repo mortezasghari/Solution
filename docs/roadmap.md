@@ -123,19 +123,25 @@ Findings:
   - against a real `ssh-agent -D -a <sock>` with all six vector keys (Linux and macOS): every key is listed and every signature verifies
 
   CI step "Agent interop"
-- [x] **2.4** `FileKeySigner`: unencrypted `openssh-key-v1` Ed25519, ECDSA and RSA. On Unix, key files accessible by group or others are refused. Every loaded key is checked by signing and verifying with its public half
+- [x] **2.4** `FileKeySigner` (now in `SshAuth.KeyFile`, used by the server and tests only, see 2.7): unencrypted `openssh-key-v1` Ed25519, ECDSA and RSA. On Unix, key files accessible by group or others are refused. Every loaded key is checked by signing and verifying with its public half
   Proof: `Roadmap=2.4` (all six vector keys load with the right fingerprint and comment, and sign; these are refused with clear errors: passphrase-protected keys, both crafted and a real one from `ssh-keygen -N`, an unknown cipher, a KDF on an unencrypted key, group/other permissions on Unix, a check-byte mismatch, a swapped outer public key, a tampered private scalar or exponent, a mismatched embedded Ed25519 public key, bad padding, multiple keys, and PEM, public-key or garbage files; CRLF files load)
-- [x] **2.5** `ClientPaths`: per-OS default key directory, config directory, `known_hosts`, `sessions.json` and default key files (architecture platform table). It's resolved from explicit platform, environment and home inputs, so each OS's rules are tested on every OS
+- [x] **2.5** `ClientPaths`: per-OS default key directory, config directory, `known_hosts` and `sessions.json` (architecture platform table). It's resolved from explicit platform, environment and home inputs, so each OS's rules are tested on every OS
   Proof: `Roadmap=2.5` (Linux defaults and the `XDG_CONFIG_HOME` rules: absolute only, trailing slash, empty; macOS ignores XDG; Windows `APPDATA` and its fallback; the current user's paths are rooted and match the running OS)
-- [x] **2.6** Client CLI (`System.CommandLine`): `sshpoc keys` lists agent identities in `ssh-add -l` format and exit codes (0 listed, 1 empty, 2 no agent). `sshpoc sign -n <ns> [--key <fp> | --key-file <path>] [--hash] [file]` writes an armored SSHSIG like `ssh-keygen -Y sign`, so signing inside the native binary can be checked by OpenSSH
-  Proof: `Roadmap=2.6` (`keys` with 0, 1 or several keys, an unsupported identity, no agent, an unreachable agent and a misbehaving agent; `sign` with the only key, selection by fingerprint, an ambiguous or unknown key, a key file with no agent, output accepted by `ssh-keygen`, conflicting options, a missing file, a bad hash); CI step "Agent interop" (the native binary lists a real agent's keys on Linux, macOS and Windows, and `ssh-keygen -Y verify` accepts its agent and key-file signatures for Ed25519, ECDSA and RSA)
+- [x] **2.6** Client CLI (`System.CommandLine`): `sshpoc keys` lists agent identities in `ssh-add -l` format and exit codes (0 listed, 1 empty, 2 no agent). `sshpoc sign -n <ns> [--key <fp>] [--hash] [file]` signs through the agent and writes an armored SSHSIG like `ssh-keygen -Y sign`, so signing inside the native binary can be checked by OpenSSH
+  Proof: `Roadmap=2.6` (`keys` with 0, 1 or several keys, an unsupported identity, no agent, an unreachable agent and a misbehaving agent; `sign` with the only key, selection by fingerprint, an ambiguous or unknown key, no agent, output accepted by `ssh-keygen`, a bad hash); CI step "Agent interop" (the native binary lists a real agent's keys on Linux, macOS and Windows, and `ssh-keygen -Y verify` accepts its agent signatures for Ed25519, ECDSA and RSA)
+- [x] **2.7** The client never loads an SSH private key: it signs only through ssh-agent. The private-key parser lives in its own assembly, `SshAuth.KeyFile`, which the client doesn't reference, so it can't be compiled into the native binary
+  Proof: `Roadmap=2.7` (the client's project graph and its assembly closure exclude `SshAuth.KeyFile`; `sign` has no key-file option); CI step "Agent interop" (the native binary rejects `--key-file` on every platform)
 
-**Done when:** `ssh-keygen` verifies our signatures from both the agent and the key file,
-and `sshpoc keys` works as an AOT binary on all three OSes.
+**Done when:** `ssh-keygen` verifies our signatures from the agent and from the key-file
+signer, `sshpoc keys` works as an AOT binary on all three OSes, and the client can't load
+a private key.
 
-Status: **done on linux-x64**: 991/991 tests with nothing skipped, including the real
-`ssh-agent`. The "Agent interop" script passes locally against OpenSSH's agent. The
-Windows named-pipe agent and macOS are proven by the CI step on the next run.
+Status: **done**. CI run 46086302888 (commit 24d2b08) is green on all seven jobs. The
+"Agent interop" step listed Ed25519, ECDSA and RSA keys and `ssh-keygen` accepted the native
+binary's signatures on linux-x64/arm64, osx-arm64 and win-x64/arm64. On Windows this went
+through the OpenSSH agent service's named pipe. The 8 tests skipped on Windows are the
+real-agent tests (the CI step covers them there) and the Unix-permission test. Item 2.7 was
+added afterwards, at the user's request: the client signs only through the agent.
 
 Findings:
 - An overlong `SSH_AUTH_SOCK` (more than 108 bytes on Linux, 104 on macOS) made .NET throw
@@ -164,7 +170,7 @@ Comes before passwords: the client must never send a password to a server it has
 
 - [ ] **3.1** `SshAuth.Contracts` project: DTOs plus a source-generated `JsonSerializerContext`, shared by client and server (`IsAotCompatible=true`)
   Proof: `Roadmap=3.1` (every DTO round-trips through the generated context; the project is stamped trimmable); CI step "Publish client (Native AOT)"
-- [ ] **3.2** Server host key: load `ssh_host_ed25519_key`, or generate one on first run (mode 0600), signing with the phase 2 `FileKeySigner`
+- [ ] **3.2** Server host key: load `ssh_host_ed25519_key`, or generate one on first run (mode 0600), signing with the phase 2 `FileKeySigner` from `SshAuth.KeyFile` (the server may load key files; the client may not, 2.7)
   Proof: `Roadmap=3.2` (generated once and then reused; mode 0600; the file loads with `ssh-keygen -y`; signatures verify with the public key)
 - [ ] **3.3** `POST /.well-known/sshpoc/host-proof` (§4)
   Proof: `Roadmap=3.3` (over real TLS, the signature verifies over the §4 message with the live certificate hash and namespace `sshpoc-host-v1`; each challenge gives a different signature; a malformed challenge → `400`; no authentication needed)
@@ -222,7 +228,7 @@ Comes before passwords: the client must never send a password to a server it has
   Proof: `Roadmap=5.5` (both methods give the same `NameIdentifier`/`Name` and the correct `amr`; an unknown scheme → `401`)
 - [ ] **5.6** Client: `SshSigHandler` signs each request; method selection as in D13, remembering the last working key
   Proof: `Roadmap=5.6` (`--key` uses only that key; agent keys are tried in order after a `401`; the remembered key goes first; it falls back to the password session; `--auth` forces one method)
-- [ ] **5.7** Client CLI: `account keys add [--key <fp> | --key-file <path>] [--comment]`, `account keys list`, `account keys remove <fp>`; `keys` (agent identities) shows which ones are on the account
+- [ ] **5.7** Client CLI: `account keys add [--key <fp>] [--comment]` (the proof of possession is signed through the agent), `account keys list`, `account keys remove <fp>`; `keys` (agent identities) shows which ones are on the account
   Proof: `Roadmap=5.7`; CI step "End-to-end" (add a key while logged in by password, then `logout`, then `whoami` shows `sshkey`)
 
 **Done when:** after `sshpoc account keys add`, `sshpoc logout && sshpoc whoami` prints
@@ -258,28 +264,91 @@ runs end to end from the AOT client.
   Proof: `Roadmap=7.3` (after a server restart the client reconnects with a fresh nonce or a refreshed token)
 - [ ] **7.4** `ConnectionRegistry` and the R5 aborts: key removed, password disabled or changed
   Proof: `Roadmap=7.4` (removing a key ends only that key's connections; disabling the password ends only password-authenticated connections; other accounts are unaffected)
-- [ ] **7.5** Client CLI: `chat` (interactive broadcast), `ticks <n>`, `upload <file>`
-  Proof: `Roadmap=7.5`; CI step "End-to-end" (two native clients, one on a key and one on a password, exchange messages)
+- [ ] **7.5** Client CLI: `hub broadcast` (interactive, plaintext, a transport demo), `hub ticks <n>`, `hub upload <file>`
+  Proof: `Roadmap=7.5`; CI step "End-to-end" (two native clients, one on a key and one on a password, exchange broadcast messages)
 
-**Done when:** one client on a key and one on a password chat through the hub, and
-revoking each one's method disconnects it.
-
----
-
-## Phase 8 (optional): Hub end-to-end encryption
-
-- [ ] **8.1** Handshake messages and transcript (§6); only for SSH-key connections
-  Proof: `Roadmap=8.1` (both sides derive the same keys; a wrong transcript signature, a downgraded AEAD list or a password-authenticated connection → handshake refused)
-- [ ] **8.2** HKDF key schedule and AEAD framing with strict sequence numbers; ChaCha20-Poly1305 or AES-256-GCM negotiated inside the signed transcript
-  Proof: `Roadmap=8.2` (a tampered, reordered or replayed frame closes the connection; both AEADs interoperate; nonces never repeat)
-- [ ] **8.3** `chat --e2e` mode
-  Proof: `Roadmap=8.3`; CI step "End-to-end" (hub frames captured inside TLS contain no plaintext)
-
-**Done when:** hub payloads are opaque even to code that can read the plaintext WebSocket frames inside TLS.
+**Done when:** one client on a key and one on a password exchange messages through the hub,
+and revoking each one's method disconnects it. (This is the transport. The private chat is
+phases 8–10.)
 
 ---
 
-## Phase 9 (ideas, unscheduled)
+## Phase 8: Chat crypto (`SshAuth.Chat`, no network)
+
+A new `IsAotCompatible` library, used by the client and by the server (for its checks).
+Everything here is pure and deterministic given injected randomness and clock, so it is
+proven without a server.
+
+- [ ] **8.1** Device keys (X25519 only) and the device certificate (§9.1, §9.2), signed through any phase 2 `ISshSigner`
+  Proof: `Roadmap=8.1` (a certificate signed through the real agent and the fake agent verifies with our verifier and with `ssh-keygen -Y verify -n sshpoc-chat-device-v1`; changing any signed field, or the namespace, breaks it)
+- [ ] **8.2** Signed prekey (an SSHSIG from an account SSH key, through the agent) and one-time prekeys (§9.3); device verification (§9.5) as a pure function of the bundle and the pinned fingerprints
+  Proof: `Roadmap=8.2` (`ssh-keygen -Y verify -n sshpoc-chat-spk-v1` accepts a signed prekey; a tampered SPK signature, an SPK signed by an unpinned key, a certificate from an unpinned key, a mismatched username or account id, and a device id that changed keys are all rejected; a bundle without an OPK is accepted)
+- [ ] **8.3** X3DH (§9.7)
+  Proof: `Roadmap=8.3` (both sides derive the same `SK` and `AD`, with and without an OPK; a recorded known-answer vector; an all-zero DH output aborts; an unknown SPK or OPK id is rejected; a consumed OPK can't be used again; the ephemeral key is not kept in any state)
+- [ ] **8.4** Double Ratchet (§9.8) with a serializable state
+  Proof: `Roadmap=8.4`:
+  - long conversations in both directions, with DH steps; recorded known-answer vectors
+  - out-of-order and dropped messages within `MAX_SKIP` decrypt; beyond it → rejected
+  - a replayed message, a tampered header or a tampered ciphertext → rejected **with the state unchanged**
+  - the state round-trips through JSON mid-conversation
+  - forward secrecy: a state snapshot can't decrypt any message sent before it
+  - recovery: after the victim's next DH step, a stolen snapshot can't decrypt new messages
+- [ ] **8.5** Envelope encoding and padding (§9.9); `selftest` runs an X3DH plus ratchet round trip
+  Proof: `Roadmap=8.5` (envelopes round-trip; an unknown version or kind → rejected; every padded length is a multiple of 256; malformed padding → rejected; over-long text → rejected); CI step "Smoke test" (the native binary's selftest covers chat crypto on every platform); CI step "Publish client (Native AOT)"
+
+**Done when:** two in-memory devices hold a long, reordered, lossy conversation, and the
+forward-secrecy and recovery tests pass on every client platform.
+
+---
+
+## Phase 9: Chat directory and mailbox (server)
+
+- [ ] **9.1** Tables `ChatDevices`, `ChatPrekeys`, `ChatEnvelopes` and their migration
+  Proof: `Roadmap=9.1` (cascade delete with the user and the device; claiming an OPK is atomic: concurrent bundle requests never get the same OPK)
+- [ ] **9.2** Device endpoints (§9.4): register or replace the SPK, top up OPKs, delete, with the server checks
+  Proof: `Roadmap=9.2` (a valid certificate → `201`; a certificate from a key not on the account, or for another account, username or authority → `400`; a bad `spk_sig` → `400`; more than `MaxDevicesPerAccount` → `409`; an account without an SSH key can't register a device)
+- [ ] **9.3** Directory: list devices, and fetch bundles that consume one OPK each
+  Proof: `Roadmap=9.3` (each bundle consumes exactly one OPK; when none are left the bundle has no OPK; an unknown user → `404`; the rate limit → `429`)
+- [ ] **9.4** Mailbox (§9.10): `POST /chat/messages`, hub `ChatSend`, `ChatAttach` and `ChatEnvelope`, inbox and ack, TTL purge
+  Proof: `Roadmap=9.4`:
+  - a device set that doesn't match → `409` with the exact `missing` and `extra`
+  - live push to an attached device; offline mail goes to the inbox; ack deletes it
+  - attaching to another account's device fails; `X-Chat-Device` naming another account's device → `403`
+  - the `from*` fields come from the authenticated caller, never from the body
+  - an oversized envelope → `413`; expired envelopes are purged
+- [ ] **9.5** R7: removing an SSH key removes the devices it certified and their mail
+  Proof: `Roadmap=9.5` (only the devices certified by that key are removed; devices from other keys keep working)
+
+**Done when:** the server's chat API passes against hand-built envelopes, and nothing in the
+chat tables can be decrypted with anything the server holds.
+
+---
+
+## Phase 10: Chat client
+
+- [ ] **10.1** `DeviceStore`: `chat init` creates the device, signs the certificate with an SSH key through the agent and registers it; SPK rotation (needs the agent; without one, the old SPK stays in use and a warning is shown) and OPK top-up; the `.lock`
+  Proof: `Roadmap=10.1` (files have mode 0600; a second `init` changes nothing; a second process on the same device is refused; with an injected clock the SPK rotates after 7 days on the next run with an agent and the previous SPK still decrypts late prekey messages; no Ed25519 private key is created or stored; OPKs are topped up below 20)
+- [ ] **10.2** `KnownContactsStore` (§9.6), including my own account
+  Proof: `Roadmap=10.2`:
+  - TOFU stores the key set; the same set is silent
+  - an added key blocks sending until `chat trust`; a removed key is dropped with a notice; a changed account id blocks
+  - `verified` survives updates; comments and blank lines are kept
+  - **a test server that substitutes bob's device with one certified by another SSH key is refused**, and so is a key the server adds to my own account
+- [ ] **10.3** `ChatSessionManager`: fan-out to every device, retry after a `409`, session choice when both sides started a session, de-duplication, and persisting before the ack (§9.10)
+  Proof: `Roadmap=10.3`:
+  - alice's message reaches both of bob's devices and alice's second device
+  - a new device of bob's, announced by a `409`, gets a fresh session; a removed device is dropped
+  - killing the client between decrypting and acking neither loses nor duplicates the message
+  - two devices that start sessions at the same time converge
+- [ ] **10.4** Client CLI: `chat init`, `chat devices`, `chat verify <user>`, `chat trust <user>`, `chat send <user> <text>`, `chat inbox`, and interactive `chat <user>` (line-based, live over the hub, with offline mail fetched on start)
+  Proof: `Roadmap=10.4`; CI step "End-to-end" (two native clients chat both ways, live and offline; a dump of the server's database and the captured hub frames contain no plaintext)
+
+**Done when:** alice and bob chat from the AOT clients on every platform, the server holds
+only ciphertext, and a key the server substitutes is caught before any message is sent.
+
+---
+
+## Phase 11 (ideas, unscheduled)
 
 - Register with a key and no password at all (SSH-only accounts from the start)
 - Admin role: list accounts, lock accounts, set server-wide switches at runtime
@@ -293,3 +362,8 @@ revoking each one's method disconnects it.
 - Signature verification cache or a short-lived session token to compare performance against per-request signing
 - Server AOT (`CreateSlimBuilder`, source-generated JSON, no strongly typed hubs) and server CI on macOS and Windows
 - Pageant support on Windows (its own named pipe or `WM_COPYDATA` protocol)
+- Client↔server hub encryption (protocol §6, formerly phase 8). Deferred because the chat is already end to end between devices
+- Chat: group conversations (pairwise fan-out first, then sender keys or MLS)
+- Chat: Double Ratchet header encryption, to hide ratchet keys and counters from the server
+- Chat: encrypted local history, and moving history to a new device
+- Chat: safety numbers (one combined fingerprint for both sides) and QR codes for `chat verify`

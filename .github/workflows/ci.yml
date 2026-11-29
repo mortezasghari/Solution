@@ -99,10 +99,12 @@ jobs:
 
             "$bin" sign -n sshpoc-request-v1 --key "$fp" "$tmp/msg" > "$tmp/agent_$t.sig"
             "$keygen" -Y verify -f "$tmp/allowed_$t" -I ci -n sshpoc-request-v1 -s "$tmp/agent_$t.sig" < "$tmp/msg"
-
-            "$bin" sign -n sshpoc-request-v1 --key-file "$tmp/id_$t" "$tmp/msg" > "$tmp/file_$t.sig"
-            "$keygen" -Y verify -f "$tmp/allowed_$t" -I ci -n sshpoc-request-v1 -s "$tmp/file_$t.sig" < "$tmp/msg"
           done
+
+          # Roadmap 2.7: the native client has no way to load a private key file.
+          if "$bin" sign -n sshpoc-request-v1 --key-file "$tmp/id_ed25519" "$tmp/msg" > /dev/null 2>&1; then
+            echo "sshpoc accepted --key-file; the client must sign only through ssh-agent"; exit 1
+          fi
 
       # Answers the roadmap question "which TLS version does the client negotiate on this OS?".
       # Informational only: the server isn't required to run on every OS.

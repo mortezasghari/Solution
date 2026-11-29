@@ -1,10 +1,11 @@
 using System.Numerics;
 using System.Security.Cryptography;
 using System.Text;
+using SshAuth.Agent;
 using SshAuth.Core.Ssh;
 using BcEd25519 = Org.BouncyCastle.Math.EC.Rfc8032.Ed25519;
 
-namespace SshAuth.Agent;
+namespace SshAuth.KeyFile;
 
 /// <summary>A key file that can't be used: wrong format, encrypted, corrupt, or unsafe permissions.</summary>
 public sealed class KeyFileException : Exception

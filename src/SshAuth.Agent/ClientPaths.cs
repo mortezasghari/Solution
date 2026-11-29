@@ -15,8 +15,6 @@ public sealed class ClientPaths
 {
     public const string AppDirectoryName = "sshpoc";
 
-    private static readonly string[] DefaultKeyNames = ["id_ed25519", "id_ecdsa", "id_rsa"];
-
     private ClientPaths(ClientPlatform platform, string keyDirectory, string configDirectory)
     {
         Platform = platform;
@@ -25,12 +23,11 @@ public sealed class ClientPaths
         var separator = Separator(platform);
         KnownHostsFile = configDirectory + separator + "known_hosts";
         SessionsFile = configDirectory + separator + "sessions.json";
-        DefaultKeyFiles = [.. DefaultKeyNames.Select(name => keyDirectory + separator + name)];
     }
 
     public ClientPlatform Platform { get; }
 
-    /// <summary><c>~/.ssh</c>, or <c>%USERPROFILE%\.ssh</c> on Windows.</summary>
+    /// <summary><c>~/.ssh</c>, or <c>%USERPROFILE%\.ssh</c> on Windows. Only public files are read from it; private keys stay in ssh-agent.</summary>
     public string KeyDirectory { get; }
 
     /// <summary>The client's own directory: XDG config dir on Linux, <c>~/.config</c> on macOS, <c>%APPDATA%</c> on Windows.</summary>
@@ -39,9 +36,6 @@ public sealed class ClientPaths
     public string KnownHostsFile { get; }
 
     public string SessionsFile { get; }
-
-    /// <summary>Key files tried by default, in OpenSSH's preference order.</summary>
-    public IReadOnlyList<string> DefaultKeyFiles { get; }
 
     public static ClientPlatform CurrentPlatform =>
         OperatingSystem.IsWindows() ? ClientPlatform.Windows

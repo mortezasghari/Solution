@@ -35,7 +35,7 @@ public class BuildConfigurationTests
     {
         var names = ProjectFiles().Select(Path.GetFileNameWithoutExtension).ToHashSet();
 
-        Assert.Superset(new HashSet<string>(["SshAuth.Core", "SshAuth.Agent", "SshAuth.Server", "SshAuth.Client", "SshAuth.Core.Tests", "SshAuth.Integration.Tests"]), names!);
+        Assert.Superset(new HashSet<string>(["SshAuth.Core", "SshAuth.Agent", "SshAuth.KeyFile", "SshAuth.Server", "SshAuth.Client", "SshAuth.Core.Tests", "SshAuth.Integration.Tests"]), names!);
     }
 
     [Fact]

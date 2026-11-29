@@ -2,7 +2,6 @@ using SshAuth.Client.Commands;
 using SshAuth.Core.Ssh;
 using SshAuth.Core.Tests.Ssh;
 using SshAuth.Core.Tests.Support;
-using SshAuth.Core.Tests.Vectors;
 
 namespace SshAuth.Core.Tests.Agent;
 
@@ -27,11 +26,11 @@ public sealed class CliCommandTests : IDisposable
         return (exit, stdout.ToString(), stderr.ToString());
     }
 
-    private static async Task<(int Exit, string Out, string Err)> SignAsync(SshAuth.Agent.IAgentTransport? transport, string? key = null, string? keyFile = null, string hash = SshSig.HashSha512)
+    private static async Task<(int Exit, string Out, string Err)> SignAsync(SshAuth.Agent.IAgentTransport? transport, string? key = null, string hash = SshSig.HashSha512)
     {
         var stdout = new StringWriter();
         var stderr = new StringWriter();
-        var exit = await SignCommand.RunAsync(new SignCommand.SignRequest(Ns, key, keyFile, hash, Message), transport, stdout, stderr, Ct);
+        var exit = await SignCommand.RunAsync(new SignCommand.SignRequest(Ns, key, hash, Message), transport, stdout, stderr, Ct);
         return (exit, stdout.ToString(), stderr.ToString());
     }
 
@@ -159,43 +158,38 @@ public sealed class CliCommandTests : IDisposable
         Assert.Contains("not in the agent", stderr, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public async Task Sign_with_key_file_needs_no_agent()
+    [Theory]
+    [InlineData("ecdsa-p521")]
+    [InlineData("rsa-2048")]
+    public async Task Sign_output_verifies_with_ssh_keygen(string keyName)
     {
-        var (exit, stdout, stderr) = await SignAsync(null, keyFile: _dir.PrivateKeyCopy("ecdsa-p521"));
+        await using var agent = FakeAgent.With(TestKey.Create(keyName));
 
+        var (exit, stdout, stderr) = await SignAsync(agent.Transport);
         Assert.True(exit == 0, stderr);
-        AssertValidSignature(stdout, SshPublicKey.ParseText(VectorSet.ReadText(VectorSet.Key("ecdsa-p521").Public)));
-    }
+        AssertValidSignature(stdout, agent.Keys[0].PublicKey);
 
-    [Fact]
-    public async Task Sign_output_verifies_with_ssh_keygen()
-    {
-        var (exit, stdout, stderr) = await SignAsync(null, keyFile: _dir.PrivateKeyCopy("rsa-3072"));
-        Assert.True(exit == 0, stderr);
-
-        var result = await SshTools.VerifyWithSshKeygenAsync(_dir.Path, VectorSet.ReadText(VectorSet.Key("rsa-3072").Public).Trim(), Ns, Message, stdout);
+        var result = await SshTools.VerifyWithSshKeygenAsync(_dir.Path, agent.Keys[0].PublicKey.ToText(), Ns, Message, stdout);
         Assert.SkipWhen(result is null, "ssh-keygen not found");
         Assert.True(result!.Value.ExitCode == 0, result.Value.Output);
     }
 
-    [Theory]
-    [InlineData(null, null, "no ssh-agent configured")]
-    [InlineData("SHA256:x", "file", "either --key or --key-file")]
-    [InlineData(null, "missing-file", "not found")]
-    public async Task Sign_argument_and_environment_errors(string? key, string? keyFile, string expected)
+    [Fact]
+    public async Task Sign_without_agent_is_an_error()
     {
-        var (exit, stdout, stderr) = await SignAsync(null, key, keyFile is null ? null : _dir.File(keyFile));
+        var (exit, stdout, stderr) = await SignAsync(null);
 
-        Assert.NotEqual(0, exit);
+        Assert.Equal(1, exit);
         Assert.Empty(stdout);
-        Assert.Contains(expected, stderr, StringComparison.Ordinal);
+        Assert.Contains("no ssh-agent configured", stderr, StringComparison.Ordinal);
     }
 
     [Fact]
     public async Task Sign_rejects_unknown_hash()
     {
-        var (exit, _, stderr) = await SignAsync(null, keyFile: _dir.PrivateKeyCopy("ed25519"), hash: "md5");
+        await using var agent = FakeAgent.With(TestKey.Create("ed25519"));
+
+        var (exit, _, stderr) = await SignAsync(agent.Transport, hash: "md5");
 
         Assert.Equal(2, exit);
         Assert.Contains("unsupported hash", stderr, StringComparison.Ordinal);

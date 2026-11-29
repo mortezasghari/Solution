@@ -4,7 +4,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\SshAuth.Core\SshAuth.Core.csproj" />
-    <PackageReference Include="BouncyCastle.Cryptography" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="SshAuth.Core.Tests" />

@@ -13,6 +13,8 @@
     <ProjectReference Include="..\..\src\SshAuth.Core\SshAuth.Core.csproj" />
     <!-- Referenced so roadmap 0.4 can check its AOT metadata; phase 2 tests live here too. -->
     <ProjectReference Include="..\..\src\SshAuth.Agent\SshAuth.Agent.csproj" />
+    <!-- Private key files: tests and the server only, never the client (roadmap 2.7). -->
+    <ProjectReference Include="..\..\src\SshAuth.KeyFile\SshAuth.KeyFile.csproj" />
     <!-- CLI command logic (roadmap 2.6) is tested in-process. -->
     <ProjectReference Include="..\..\src\SshAuth.Client\SshAuth.Client.csproj" />
   </ItemGroup>

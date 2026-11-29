@@ -18,7 +18,6 @@ public class ClientPathsTests
         Assert.Equal("/home/alice/.config/sshpoc", paths.ConfigDirectory);
         Assert.Equal("/home/alice/.config/sshpoc/known_hosts", paths.KnownHostsFile);
         Assert.Equal("/home/alice/.config/sshpoc/sessions.json", paths.SessionsFile);
-        Assert.Equal(["/home/alice/.ssh/id_ed25519", "/home/alice/.ssh/id_ecdsa", "/home/alice/.ssh/id_rsa"], paths.DefaultKeyFiles);
     }
 
     [Theory]
@@ -51,7 +50,6 @@ public class ClientPathsTests
         Assert.Equal(@"C:\Users\alice\.ssh", paths.KeyDirectory);
         Assert.Equal(@"C:\Users\alice\AppData\Roaming\sshpoc", paths.ConfigDirectory);
         Assert.Equal(@"C:\Users\alice\AppData\Roaming\sshpoc\known_hosts", paths.KnownHostsFile);
-        Assert.Equal(@"C:\Users\alice\.ssh\id_ed25519", paths.DefaultKeyFiles[0]);
     }
 
     [Fact]

@@ -203,7 +203,11 @@ Hub surface for the PoC:
 client doesn't support struct stream elements. Hub payloads use the JSON hub protocol
 with source-generated `System.Text.Json` contexts on the client.
 
-## 6. Optional: hub end-to-end encryption (`sshpoc-e2e-v1`)
+## 6. Deferred: client↔server hub encryption (`sshpoc-e2e-v1`)
+
+> **Deferred to roadmap ideas.** This layer protects hub traffic between client and
+> *server*, so it never hid anything from the server itself. Chat content is protected
+> end to end between devices by §9 instead. The design is kept here for reference.
 
 Runs inside a hub connection that was **authenticated with an SSH key**, because the
 handshake is signed with the client's key. Password-authenticated connections can't use
@@ -332,3 +336,271 @@ Server checks:
 4. Only RSA keys of at least 2048 bits are accepted, and no DSA keys.
 5. The fingerprint isn't on any account yet (R2). The insert relies on the unique index,
    not just on a check before it.
+
+## 9. End-to-end encrypted chat (`sshpoc-chat-v1`)
+
+1:1 chat between accounts, with every device of both accounts taking part. The server is
+a directory and a mailbox and is **untrusted for content** (architecture D14–D17). The
+cryptography is Signal's [X3DH](https://signal.org/docs/specifications/x3dh/) and
+[Double Ratchet](https://signal.org/docs/specifications/doubleratchet/), with device
+identities certified by the account's SSH keys.
+
+Notation:
+- `wire(...)` is SSH wire encoding (§1): each field is a `string`, and `uint32` where stated
+- `||` is byte concatenation
+- `b64` is standard base64; `b64url` is base64url without padding
+
+### 9.1 Keys per device
+
+Chat keys are **X25519 only**. Signing is kept apart: every chat signature is an SSHSIG
+made by one of the account's SSH keys **through ssh-agent**. The client never holds a
+signing private key (roadmap 2.7), and a device's X25519 keys are never used to sign.
+
+| Key | Type | Lifetime | Private part held by |
+|---|---|---|---|
+| `IK`: identity key | X25519 | life of the device | that device only |
+| `SPK`: signed prekey | X25519, `uint32` id | rotated every 7 days; the previous one is kept 14 days for late messages | that device |
+| `OPK`: one-time prekeys | X25519, `uint32` id | used once, then deleted on the server and on the device | that device |
+
+A device id is 16 random bytes, written as `b64url`.
+
+### 9.2 Device certificate (`sshpoc-chat-device-v1`)
+
+This is an SSHSIG made through the agent by **one of the account's SSH keys**, over the
+following message (UTF-8, `\n`-joined). It's made once, when the device is set up.
+
+```
+sshpoc-chat-device-v1
+<authority>
+<account id>
+<username>
+<device id>
+<b64 IK public, 32 bytes>
+<created, unix seconds>
+```
+
+The certificate as transferred:
+```json
+{ "deviceId": "…", "ik": "<b64>", "created": 1764280000,
+  "sshPublicKey": "ssh-ed25519 AAAA…", "sig": "<armored SSHSIG>" }
+```
+
+`username` and `account id` are both signed. That keeps a certificate from being moved to
+another account and catches an account that was deleted and registered again under the
+same name.
+
+### 9.3 Prekeys
+
+The signed prekey is an SSHSIG (namespace `sshpoc-chat-spk-v1`), made through the agent by
+one of the account's SSH keys, over this message (UTF-8, `\n`-joined):
+```
+sshpoc-chat-spk-v1
+<authority>
+<account id>
+<device id>
+<b64 IK public>
+<spk id>
+<b64 SPK public>
+<created, unix seconds>
+```
+As transferred: `{ "id": 7, "pub": "<b64>", "created": …, "sshPublicKey": "ssh-ed25519 AAAA…",
+"sig": "<armored SSHSIG>" }`. Binding `IK` ties the SPK to exactly one device certificate.
+
+The signing key doesn't have to be the one that signed the certificate. Any key of the
+account will do, so removing one key doesn't strand a device that another key can re-sign.
+Rotation runs only when an agent is available. Without one, the client keeps the current
+SPK and warns, and peers still accept an SPK up to 30 days old.
+
+Signal signs the SPK with the identity key itself (XEdDSA). We deliberately don't: it
+would make an X25519 key into a signing key, and it would keep signing material in the
+client.
+
+One-time prekeys aren't signed, as in X3DH. A server that substitutes an OPK learns `DH4`
+but none of `DH1`–`DH3`, so it still can't derive `SK`.
+
+### 9.4 Directory endpoints
+
+Every endpoint needs authentication (§3 or §7).
+The server never sees, and never needs, any private key.
+
+| Endpoint | Purpose |
+|---|---|
+| `PUT /chat/devices/{deviceId}` | Body: `{ certificate, spk, opks: [{id, pub}] }`. Registers the device, or replaces its SPK |
+| `POST /chat/devices/{deviceId}/prekeys` | Body: `{ opks: [...] }`. Tops up the one-time prekeys |
+| `DELETE /chat/devices/{deviceId}` | Removes the device and its mail |
+| `GET /chat/users/{username}/devices` | Lists the user's devices: certificate and SPK, but no OPK |
+| `POST /chat/users/{username}/bundles` | Body: `{ deviceIds: [...] }`. Returns one bundle per device, each with one OPK (if any are left) **atomically removed** from the server. Rate limited |
+
+Server checks on `PUT /chat/devices` (rejected with `400`):
+- the certificate's SSHSIG verifies over §9.2 with this server's authority and the caller's
+  own account id and username
+- `sshPublicKey` is currently one of the caller's account keys
+- the SPK's SSHSIG verifies over §9.3, and its `sshPublicKey` is currently one of the
+  caller's account keys
+
+It also enforces `MaxDevicesPerAccount` (`409`). When an SSH key is removed, every device
+it certified is removed, together with that device's mail (R7). An SPK signed by a removed
+key is dropped too; that device keeps working once another key re-signs a new SPK.
+
+### 9.5 Client verification of a device
+
+The client checks every device it gets from the directory, including its own account's
+other devices. A device that fails any check is ignored and reported to the user:
+1. The certificate's SSHSIG verifies over §9.2. The client builds the message from **its
+   own** authority and the username it asked for, plus the account id from the response.
+2. The certificate's `sshPublicKey` passes the contact check in §9.6.
+3. The SPK's SSHSIG verifies over §9.3 with the same authority, account id, device id and
+   `IK`. Its `sshPublicKey` also passes §9.6. The SPK is at most 30 days old.
+4. `deviceId` and `ik` match any session already held for that device id. A device id
+   doesn't change keys.
+
+### 9.6 Contact pinning: `known_contacts`
+
+File: `<config dir>/chat/<authority>/<my username>/known_contacts`.
+One line per pinned SSH key:
+```
+<username> <account id> <SHA256 fingerprint> [verified]
+```
+Comments (`#`) and blank lines are allowed.
+
+| Situation | Result |
+|---|---|
+| Unknown contact | TOFU: store the current SSH key fingerprints and show them. Sending is allowed |
+| A device is certified by a pinned key | OK |
+| A device's certificate or SPK is signed by a key that isn't pinned (bob added a key, or the server is lying) | That device is **blocked**, and sending to bob is blocked until `sshpoc chat trust bob`, which shows the new fingerprint |
+| A pinned key is no longer on the account | Its line is removed, with a notice |
+| The account id changed for the username | Everything to that username is blocked until `chat trust` |
+
+`sshpoc chat verify bob` prints bob's pinned fingerprints, to compare out of band. On
+confirmation it marks them `verified`. Running `chat trust` on a contact that has
+verified keys also asks for verification of the new key.
+
+My own account is pinned the same way, under my own username, so a key the server adds to
+**my** account is caught too.
+
+### 9.7 X3DH
+
+Alice's device A starts a session with Bob's device B, using B's verified bundle `(IK_B,
+SPK_B, OPK_B?)`. A generates an ephemeral X25519 key `EK_A`.
+
+```
+DH1 = X25519(IK_A,  SPK_B)
+DH2 = X25519(EK_A,  IK_B)
+DH3 = X25519(EK_A,  SPK_B)
+DH4 = X25519(EK_A,  OPK_B)                 # only if an OPK was handed out
+SK  = HKDF-SHA256(ikm  = 0xFF×32 || DH1 || DH2 || DH3 [|| DH4],
+                  salt = 0x00×32,
+                  info = "sshpoc-chat-x3dh-v1", length = 32)
+AD  = SHA-256(wire("sshpoc-chat-ad-v1", authority,
+                   A account id, A device id, IK_A,
+                   B account id, B device id, IK_B))
+```
+
+- Any DH output that is all zeros (a low-order point) aborts the exchange.
+- A deletes `EK_A` once `SK` is derived.
+- B deletes the OPK private key as soon as it has derived `SK` and decrypted the first
+  message.
+- A prekey message that names an unknown SPK or OPK id is rejected.
+
+The first message from A to B is a **prekey message**. Its header adds `IK_A`, `EK_A`, the
+SPK id and the OPK id (or none) in front of the normal ratchet header (§9.9). A keeps
+sending prekey messages until B's first reply arrives.
+
+### 9.8 Double Ratchet
+
+The Signal specification, with these parameters:
+
+| Function | Definition |
+|---|---|
+| `DH` | X25519. Alice's initial ratchet peer key is `SPK_B` |
+| `KDF_RK(rk, dh)` | `HKDF-SHA256(ikm = dh, salt = rk, info = "sshpoc-chat-rk-v1", 64)` gives `(rk', ck)` |
+| `KDF_CK(ck)` | `mk = HMAC-SHA256(ck, 0x01)`, `ck' = HMAC-SHA256(ck, 0x02)` |
+| `ENCRYPT(mk, pt, ad)` | `HKDF-SHA256(ikm = mk, salt = 0x00×32, info = "sshpoc-chat-msg-v1", 44)` gives a 32-byte key and a 12-byte nonce, then AES-256-GCM with associated data `AD \|\| header bytes`. Each `mk` is used once, so a derived nonce is safe |
+| `MAX_SKIP` | 1000 per chain. A message that needs more skipped keys is rejected |
+
+Skipped message keys are kept for at most 30 days, and at most 2000 per session. A
+message that fails to decrypt **leaves the session state unchanged**.
+
+Sessions:
+- There is one session per pair of devices (my device, peer device).
+- If both sides start a session at the same time, the client keeps both for receiving and
+  sends on the one that most recently decrypted a message from that device.
+
+### 9.9 Encoding
+
+Plaintext before padding is UTF-8 JSON:
+```json
+{ "id": "<uuid>", "sentAt": 1764280000123, "conversation": "<peer username>", "text": "hi" }
+```
+- `conversation` lets the sender's own other devices file the copy they receive.
+- `text` is at most 16 KiB.
+- **Padding:** append `0x80`, then `0x00` bytes up to the next multiple of 256 bytes
+  (ISO/IEC 7816-4). A plaintext whose padding is malformed is rejected.
+
+Envelope body (bytes, `b64` in JSON):
+```
+byte    version = 1
+byte    kind    = 1 (prekey) | 2 (message)
+[kind 1 only] string IK_A, string EK_A, uint32 spk id, uint32 opk id (0 = none)
+string  ratchet public key
+uint32  pn                     # length of the previous sending chain
+uint32  n                      # message number in this chain
+string  ciphertext || tag
+```
+The header bytes, which are everything before `ciphertext`, are covered by the AEAD's
+associated data.
+
+### 9.10 Sending and receiving
+
+Sending uses the REST call `POST /chat/messages` or the hub method `ChatSend`, with the
+same body:
+```json
+{ "recipient": "bob",
+  "envelopes": [ { "toDevice": "…", "body": "<b64>" }, … ] }
+```
+- There must be **exactly** one envelope for each of bob's current devices and each of
+  the sender's *other* devices. Otherwise the server answers `409` with
+  `{ "missing": [...], "extra": [...] }`, and the client fixes its device set (§9.5) and
+  retries.
+- The server stores each envelope as `{ id, toDevice, fromAccount, fromUsername,
+  fromDevice, receivedAt, body }`. It sets the `from*` fields from the authenticated caller
+  and the `X-Chat-Device` header, which must name one of the caller's own devices.
+- A body larger than `MaxEnvelopeBytes` gets `413`.
+
+Receiving:
+- **Live:** on the hub, the client calls `ChatAttach(deviceId)`. That must be a device of
+  the caller's account, otherwise the call fails with "forbidden". The server then pushes
+  `ChatEnvelope(envelope)` for new mail.
+- **Offline:** `GET /chat/inbox?device=…` returns the queued envelopes and
+  `opkRemaining`. `POST /chat/inbox/ack { device, ids }` deletes them.
+- Envelopes that are never acked are purged after `EnvelopeTtl`.
+
+The client processes each envelope in this order, so a crash can neither lose a message
+nor apply it twice:
+1. Skip it if its envelope id is in the de-duplication set, which is kept for `EnvelopeTtl`.
+2. Decrypt it and remove the padding.
+3. Write the new session state, the de-duplication entry and, with `--history`, the
+   message, then rename the temp file into place (atomic).
+4. Show the message.
+5. Ack it.
+
+Prekey upkeep:
+- When `opkRemaining < 20`, upload 100 more one-time prekeys.
+- When the SPK is older than 7 days, rotate it with `PUT /chat/devices/{id}`.
+
+### 9.11 Client state
+
+Directory: `<config dir>/chat/<authority>/<username>/`. On Unix every file has mode 0600.
+
+| File | Content |
+|---|---|
+| `device.json` | device id, `IK`, current and previous SPK, unused OPK private keys. All X25519; no signing key |
+| `sessions.json` | ratchet states, skipped keys, the de-duplication set |
+| `known_contacts` | §9.6 |
+| `history.jsonl` | only with `--history`, which is off by default |
+| `.lock` | held exclusively while a client uses this device. A second process on the same device is refused, because two processes would fork the ratchet |
+
+All writes go through a temp file and a rename. Forward secrecy depends on keys being
+deleted. Deleting them from these files is done, but SSDs and journaling file systems may
+keep old copies, so the deletion is only best effort. That limit is accepted for this
+proof of concept.
