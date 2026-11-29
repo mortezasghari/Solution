@@ -436,6 +436,7 @@ Server (`appsettings.json`):
   "SshAuth": {
     "TlsCertificatePath": "config/tls.pfx",
     "HostKeyPath": "config/ssh_host_ed25519_key",
+    "PublicAuthorities": [],
     "DataProtectionKeysPath": "config/dp-keys",
     "ClockSkew": "00:01:00",
     "MaxBodyBytesForSigning": 1048576,
@@ -459,3 +460,5 @@ Client (command-line options with defaults):
   add the key to the agent (`ssh-add`) instead
 - `--auth auto|key|password` (default `auto`, see D13)
 - `--known-hosts <client config dir>/known_hosts` (per-OS default, see the platform table)
+- `--accept-new` adds an unknown host without asking (like OpenSSH's
+  `StrictHostKeyChecking=accept-new`). A changed host key is refused regardless

@@ -92,7 +92,7 @@ newline.
 ```
 sshpoc-request-v1
 <METHOD>                 uppercase, e.g. GET
-<authority>              lowercase host[:port] as the client addressed it
+<authority>              canonical host:port (§4.1), always with the port
 <raw request target>     path + query exactly as sent, not decoded or normalised
 <ts>                     Unix time in seconds
 <nonce>                  base64url_nopad(16 random bytes)
@@ -105,8 +105,8 @@ The SSHSIG `message` is the UTF-8 bytes of this string.
 Server notes:
 - Read the target from `IHttpRequestFeature.RawTarget`, not `Request.Path`, which is
   already decoded.
-- Read the authority from the `Host` header and compare it with the configured allowed
-  hosts.
+- Read the authority from the `Host` header, canonicalize it (§4.1) and compare it with
+  the allowed authorities (§4.2).
 - `tls-cert-sha256` is computed once at startup from the configured certificate. This
   binding breaks behind a TLS-terminating proxy, which is intended.
 - A simplified form of RFC 5929 `tls-server-end-point`: always SHA-256.
@@ -143,16 +143,17 @@ acceptable for a PoC.
 ## 4. Server host proof (`sshpoc-host-v1`)
 
 Lets the client authenticate the server by its SSH host key and pin the TLS certificate.
+Host keys are **Ed25519 only** (`ssh_host_ed25519_key`).
 
 ```
 POST /.well-known/sshpoc/host-proof
-{ "challenge": "<base64url 32 random bytes>" }
+{ "challenge": "<base64url, no padding, exactly 32 random bytes>" }
 
 200 OK
-{ "hostKey": "ssh-ed25519 AAAA…", "sig": "<base64 SSHSIG>" }
+{ "hostKey": "ssh-ed25519 AAAA…", "sig": "<base64 of the binary SSHSIG>", "certSha256": "<tls-cert-sha256>" }
 ```
 
-Signed message (UTF-8, `\n`-joined):
+Signed message (UTF-8, `\n`-joined, no trailing newline):
 ```
 sshpoc-host-v1
 <authority>
@@ -160,21 +161,68 @@ sshpoc-host-v1
 <tls-cert-sha256>
 ```
 
-Client flow:
-1. On the first connection to an authority, accept any certificate but record its
-   SHA-256. No other request is sent yet.
-2. Call host-proof and verify the signature with `hostKey`, using the recorded
-   certificate hash.
-3. Check the known_hosts entry for the authority:
-   - **missing:** show the fingerprint, ask the user, then store it (TOFU)
-   - **matches:** continue
-   - **differs:** abort with a loud warning, as SSH does
-4. From now on, the certificate validation callback accepts **only** the proven
-   certificate hash on any connection to that authority.
+The endpoint needs no authentication. Its responses:
+- `400`: the body isn't JSON, or the challenge isn't exactly 32 bytes of canonical,
+  unpadded base64url.
+- `421 Misdirected Request`: the `Host` header names an authority this server doesn't
+  vouch for (§4.2).
 
-known_hosts line: `<authority> <type> <base64(blob)>`.
+Errors have the body `{ "error": "…" }`. The returned `certSha256` is diagnostic only. The
+client verifies against the hash *it* saw and uses the server's value only to explain a
+mismatch.
 
-The host-proof endpoint doesn't need authentication.
+Signing any challenge on request is safe. The signed bytes always start with the namespace
+and this fixed layout, so the signature can't be reused for anything else (§1.3).
+
+### 4.1 Authority
+
+The authority is canonical everywhere it appears: here, in §3.1, §8, §9 and in
+`known_hosts`. That way, different spellings of a server can't create a second identity:
+- lowercase ASCII host (internationalized names must be given in punycode, `xn--…`)
+- IPv6 in brackets, with no zone id
+- **always an explicit port**, 443 when the URL has none
+
+Examples: `https://LOCALHOST:5001/` becomes `localhost:5001`, `https://example.com/`
+becomes `example.com:443`, and `https://[::1]:5001` becomes `[::1]:5001`. Different ports
+are different hosts.
+
+### 4.2 Which authorities the server signs for
+
+`SshAuth:PublicAuthorities` lists the `host[:port]` names the host key vouches for. If it's
+empty, the default is the addresses Kestrel is bound to. A `localhost` binding also covers
+`127.0.0.1` and `[::1]`. A wildcard binding (`0.0.0.0`, `[::]`, `*`) names no host, so it
+needs `PublicAuthorities`. The server reads the authority from the `Host` header and
+canonicalizes it. If the result isn't in the list, it answers `421`.
+
+### 4.3 Client flow
+
+1. **Probe.** Use a dedicated connection that accepts any certificate but records its
+   SHA-256. The probe allows `MaxConnectionsPerServer = 1`, and it's refused if more than
+   one certificate was seen, so the hash is the one of the connection the proof travelled
+   on. Only the challenge is sent.
+2. **Verify.** The host key must be `ssh-ed25519`. Verify the SSHSIG with namespace
+   `sshpoc-host-v1` over the message, built from the client's **own** canonical
+   authority, its challenge and the hash it recorded. A relayed proof fails here: a MITM
+   that forwards the challenge to the genuine server gets back a signature over the
+   genuine certificate, not the MITM's.
+3. **known_hosts:**
+   - **missing:** show the fingerprint and ask. Without a terminal, refuse unless
+     `--accept-new` is given. Then store the key (TOFU).
+   - **matches:** continue.
+   - **differs:** abort with OpenSSH's "REMOTE HOST IDENTIFICATION HAS CHANGED" warning.
+     No flag overrides this. The fix is to edit `known_hosts`, as with SSH.
+4. **Pin.** For the rest of the process, the TLS validation callback accepts **only** the
+   proven certificate hash. Chain and name errors don't matter, so the self-signed
+   certificate works with no OS trust changes. The pin is kept in memory only; each
+   process proves again.
+5. **Rotation.** If a later connection presents a different certificate, the handshake is
+   refused before any request bytes are sent. The client then runs steps 1–3 again on a
+   fresh probe. If the same pinned host key vouches for the new certificate, the pin is
+   updated and the request is retried once. Otherwise the request fails.
+
+`known_hosts` line: `<authority> <type> <base64(blob)> [comment]`. Comments (`#`), blank
+lines and lines that can't be parsed are kept as they are. A host may have several lines,
+and any of them matches.
 
 ## 5. Hub authentication
 

@@ -168,20 +168,37 @@ Findings:
 
 Comes before passwords: the client must never send a password to a server it hasn't pinned.
 
-- [ ] **3.1** `SshAuth.Contracts` project: DTOs plus a source-generated `JsonSerializerContext`, shared by client and server (`IsAotCompatible=true`)
-  Proof: `Roadmap=3.1` (every DTO round-trips through the generated context; the project is stamped trimmable); CI step "Publish client (Native AOT)"
-- [ ] **3.2** Server host key: load `ssh_host_ed25519_key`, or generate one on first run (mode 0600), signing with the phase 2 `FileKeySigner` from `SshAuth.KeyFile` (the server may load key files; the client may not, 2.7)
-  Proof: `Roadmap=3.2` (generated once and then reused; mode 0600; the file loads with `ssh-keygen -y`; signatures verify with the public key)
-- [ ] **3.3** `POST /.well-known/sshpoc/host-proof` (§4)
-  Proof: `Roadmap=3.3` (over real TLS, the signature verifies over the §4 message with the live certificate hash and namespace `sshpoc-host-v1`; each challenge gives a different signature; a malformed challenge → `400`; no authentication needed)
-- [ ] **3.4** Client `KnownHostsStore`: TOFU prompt, match, and loud failure on a mismatch
-  Proof: `Roadmap=3.4` (unknown host → prompt, then stored; matching host → no prompt; changed key → refused; file format and tolerance of comments and blank lines; several hosts; ports kept distinct)
-- [ ] **3.5** Client certificate pinning: after the proof, accept only the proven cert hash on every connection to that authority. Works with the self-signed server certificate, with no `dotnet dev-certs` trust needed
-  Proof: `Roadmap=3.5` (new connections with the proven certificate succeed; a swapped certificate without a proof is refused; a rotated certificate with the same host key re-proves and continues; a proof signed by an unpinned host key is refused)
-- [ ] **3.6** Client CLI: `sshpoc connect` runs the host proof and shows the host key fingerprint
-  Proof: `Roadmap=3.6` (first run prompts, second run is silent, a changed key fails with a non-zero exit); CI step "End-to-end"
+- [x] **3.1** `SshAuth.Contracts` project: DTOs plus a source-generated `JsonSerializerContext`, shared by client and server (`IsAotCompatible=true`)
+  Proof: `Roadmap=3.1` (every DTO round-trips through the generated context with camelCase names, and every public contract type is in the context; missing required members are rejected and unknown ones ignored; the project is stamped trimmable and depends on nothing else of ours); CI step "Publish client (Native AOT)"
+- [x] **3.2** Server host key: load `ssh_host_ed25519_key`, or generate one on first run (mode 0600, plus a `.pub`), signing with the phase 2 `FileKeySigner` from `SshAuth.KeyFile` (the server may load key files; the client may not, 2.7). Adds an `openssh-key-v1` writer for Ed25519
+  Proof: `Roadmap=3.2` (generated once and then reused, across a server restart too; mode 0600; a group-readable key and a non-Ed25519 key are refused; `ssh-keygen -y` reads the written file; re-encoding a vector's seed gives the vector's public key; signatures verify with the public key); CI step "Generated secrets are git-ignored"
+- [x] **3.3** `POST /.well-known/sshpoc/host-proof` (§4), with the allowed authorities of §4.2
+  Proof: `Roadmap=3.3` (over real TLS and with no authentication, the signature verifies over the §4 message with the live certificate hash and namespace `sshpoc-host-v1`, and fails for another namespace, authority or certificate; each challenge gets its own signature; ten malformed bodies → `400`; a `Host` the server doesn't vouch for → `421`; configured `PublicAuthorities` replace the bound addresses)
+- [x] **3.4** Client `KnownHostsStore` and the canonical authority (§4.1)
+  Proof: `Roadmap=3.4` (unknown, match and mismatch; the file format; comments, blank lines, CRLF and unparsable lines are tolerated and kept; several hosts; several keys for one host; ports are distinct hosts; appending after a missing final newline; canonical authorities from URLs and `Host` headers, and fifteen invalid ones rejected)
+- [x] **3.5** Client certificate pinning (`PinnedServer`, §4.3): after the proof, accept only the proven cert hash on every connection to that authority. Works with the self-signed server certificate, with no `dotnet dev-certs` trust needed
+  Proof: `Roadmap=3.5`:
+  - new connections with the proven certificate succeed, while a normal client refuses the same server
+  - a rotated certificate with the same host key re-proves, and the server sees nothing before the new proof
+  - a swapped certificate and host key on the same host:port is refused, and the impostor receives nothing but host-proof calls
+  - a proof signed by an unpinned host key is refused without prompting
+  - **a proof relayed through a TLS-terminating MITM to the genuine server is refused**
+- [x] **3.6** Client CLI: `sshpoc connect [--server] [--known-hosts] [--accept-new]` runs the host proof and shows the host key fingerprint; exit 0 verified, 1 verification failed or declined, 2 unreachable
+  Proof: `Roadmap=3.6` (the first run prompts and stores, the second is silent; declining stores nothing; a changed key fails with OpenSSH's warning and leaves the file alone; `--accept-new` never overrides a changed key; no terminal without `--accept-new` refuses; the console prompt wants a full "yes"; non-https and unreachable servers → 2); CI step "End-to-end" (on every client OS, the native binary is refused without a terminal, stores the host with `--accept-new`, is silent on the second run, and refuses a changed key)
 
 **Done when:** the client trusts the server only through its pinned SSH host key.
+
+Status: **done on linux-x64**: 1109 tests, none skipped. The native binary ran the
+"End-to-end" script locally. The other platforms are proven by the CI run of the commit
+that ticks these items.
+
+Findings:
+- `Base64Url.TryDecodeFromChars` throws `FormatException` for invalid characters. The
+  "Try" only covers the destination size, so the challenge check catches it (a `400`, not a
+  `500`).
+- The default authority list doesn't cover `localhost` when the server is bound to
+  `127.0.0.1`. That's intended: the host key signs only names the operator bound or
+  configured.
 
 ---
 

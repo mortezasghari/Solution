@@ -2,6 +2,7 @@
   <Folder Name="/src/">
     <Project Path="src/SshAuth.Agent/SshAuth.Agent.csproj" />
     <Project Path="src/SshAuth.Client/SshAuth.Client.csproj" />
+    <Project Path="src/SshAuth.Contracts/SshAuth.Contracts.csproj" />
     <Project Path="src/SshAuth.Core/SshAuth.Core.csproj" />
     <Project Path="src/SshAuth.KeyFile/SshAuth.KeyFile.csproj" />
     <Project Path="src/SshAuth.Server/SshAuth.Server.csproj" />

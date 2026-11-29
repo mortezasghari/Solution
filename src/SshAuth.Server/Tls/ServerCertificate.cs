@@ -1,6 +1,7 @@
 using System.Net;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using SshAuth.Core.Protocol;
 
 namespace SshAuth.Server.Tls;
 
@@ -54,5 +55,5 @@ public sealed class ServerCertificateInfo(X509Certificate2 certificate)
 {
     public X509Certificate2 Certificate { get; } = certificate;
 
-    public string Sha256Base64 { get; } = Convert.ToBase64String(SHA256.HashData(certificate.RawData)).TrimEnd('=');
+    public string Sha256Base64 { get; } = TlsCertificateHash.Compute(certificate.RawData);
 }

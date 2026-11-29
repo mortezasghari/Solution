@@ -1,9 +1,11 @@
+using SshAuth.Contracts;
+using SshAuth.Server.Identity;
 using SshAuth.Server.Tls;
 
 namespace SshAuth.Server;
 
 /// <summary>Builds the server. Separate from Program so integration tests can host it on real Kestrel.</summary>
-public static class ServerApp
+public static partial class ServerApp
 {
     public static WebApplication Create(string[] args, Action<WebApplicationBuilder>? configure = null)
     {
@@ -18,6 +20,10 @@ public static class ServerApp
         var certificate = ServerCertificate.LoadOrCreate(certPath);
         builder.Services.AddSingleton(new ServerCertificateInfo(certificate));
 
+        var hostKey = ServerHostKey.LoadOrCreate(Path.GetFullPath(options.HostKeyPath, builder.Environment.ContentRootPath));
+        builder.Services.AddSingleton(hostKey);
+        builder.Services.AddSingleton<AuthorityPolicy>();
+
         builder.WebHost.ConfigureKestrel(kestrel =>
         {
             kestrel.AddServerHeader = false;
@@ -26,7 +32,11 @@ public static class ServerApp
 
         var app = builder.Build();
 
-        app.MapGet("/health", (ServerCertificateInfo cert) => Results.Ok(new { status = "ok", tlsCertSha256 = cert.Sha256Base64 }));
+        LogHostKey(app.Logger, hostKey.PublicKey.Fingerprint, hostKey.PublicKey.KeyType, hostKey.Path, hostKey.Generated);
+
+        app.MapGet("/health", (ServerCertificateInfo cert) =>
+            Results.Json(new HealthResponse("ok", cert.Sha256Base64), ContractsJsonContext.Default.HealthResponse));
+        HostProofEndpoint.Map(app);
 
         return app;
     }
@@ -56,4 +66,7 @@ public static class ServerApp
             throw new InvalidOperationException($"only https:// URLs are allowed, got: {string.Join(", ", plaintext)}");
         }
     }
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Host key {Fingerprint} ({KeyType}) from {Path} (generated on this run: {Generated})")]
+    private static partial void LogHostKey(ILogger logger, string fingerprint, string keyType, string path, bool generated);
 }

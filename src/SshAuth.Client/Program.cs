@@ -5,6 +5,7 @@ var root = new RootCommand("sshpoc: SSH-key authenticated client (proof of conce
 {
     KeysCommand.Create(),
     SignCommand.Create(),
+    ConnectCommand.Create(),
     SelfTestCommand.Create(),
     ProbeTlsCommand.Create(),
 };

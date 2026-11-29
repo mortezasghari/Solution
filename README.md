@@ -32,4 +32,4 @@ without using the SSH protocol itself.
 
 ## Status
 
-Phases 0–2 done (core crypto, ssh-agent and key-file signers, green on all client platforms). Next: phase 3. See [docs/roadmap.md](docs/roadmap.md).
+Phases 0–3 done: core crypto, ssh-agent signing, and the server host key with `known_hosts` and certificate pinning (`sshpoc connect`). Next: phase 4, accounts and passwords. See [docs/roadmap.md](docs/roadmap.md).

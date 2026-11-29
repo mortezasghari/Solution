@@ -106,6 +106,56 @@ jobs:
             echo "sshpoc accepted --key-file; the client must sign only through ssh-agent"; exit 1
           fi
 
+      # Roadmap 3.6 (and later phases): the native client against a real server on this OS. The
+      # server is only "nice to have" cross-platform, but the client's trust logic must be proven on
+      # every OS, and this is the simplest real peer.
+      - name: End-to-end
+        if: matrix.run
+        run: |
+          set -euo pipefail
+          bin="$PWD/artifacts/${{ matrix.rid }}/sshpoc"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            keygen=/c/Windows/System32/OpenSSH/ssh-keygen.exe
+            tmp="$(cygpath -m "$RUNNER_TEMP")/e2e"
+          else
+            keygen=ssh-keygen
+            tmp="$(mktemp -d)"
+          fi
+          mkdir -p "$tmp"
+          url=https://127.0.0.1:5101
+          kh="$tmp/known_hosts"
+
+          dotnet run --project src/SshAuth.Server -- --Urls "$url" \
+            --SshAuth:TlsCertificatePath "$tmp/tls.pfx" --SshAuth:HostKeyPath "$tmp/ssh_host_ed25519_key" \
+            > "$RUNNER_TEMP/e2e-server.log" 2>&1 &
+          for i in $(seq 1 90); do
+            curl -skf "$url/health" > /dev/null && break
+            sleep 1
+          done
+          curl -skf "$url/health" > /dev/null || { cat "$RUNNER_TEMP/e2e-server.log"; exit 1; }
+          host_fp="$("$keygen" -l -E sha256 -f "$tmp/ssh_host_ed25519_key.pub" | awk '{print $2}')"
+
+          echo "unknown host, no terminal, no --accept-new: refused"
+          if "$bin" connect --server "$url" --known-hosts "$kh" < /dev/null; then echo "an unknown host was accepted"; exit 1; fi
+          test ! -e "$kh"
+
+          echo "first contact with --accept-new: stored"
+          "$bin" connect --server "$url" --known-hosts "$kh" --accept-new | tee "$tmp/first.txt"
+          grep -qF "Host key: $host_fp (ED25519)" "$tmp/first.txt"
+          grep -qF "127.0.0.1:5101 ssh-ed25519 " "$kh"
+
+          echo "second run: silent"
+          "$bin" connect --server "$url" --known-hosts "$kh" < /dev/null 2> "$tmp/second.err"
+          test ! -s "$tmp/second.err"
+
+          echo "changed host key: refused loudly"
+          "$keygen" -q -t ed25519 -N "" -f "$tmp/impostor"
+          echo "127.0.0.1:5101 $(cut -d' ' -f1,2 "$tmp/impostor.pub" | tr -d '\r')" > "$kh"
+          if "$bin" connect --server "$url" --known-hosts "$kh" --accept-new 2> "$tmp/changed.err"; then echo "a changed host key was accepted"; exit 1; fi
+          grep -qF "REMOTE HOST IDENTIFICATION HAS CHANGED" "$tmp/changed.err"
+
+          { echo "### sshpoc connect (${{ matrix.rid }})"; echo '```'; cat "$tmp/first.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
       # Answers the roadmap question "which TLS version does the client negotiate on this OS?".
       # Informational only: the server isn't required to run on every OS.
       - name: TLS probe against local server (informational)
@@ -119,12 +169,15 @@ jobs:
           done
           ./artifacts/${{ matrix.rid }}/sshpoc probe-tls 127.0.0.1:5001 | tee -a "$GITHUB_STEP_SUMMARY"
 
-      # Roadmap 0.10: the server generated config/tls.pfx above; it and the publish output must be ignored.
+      # Roadmap 0.10/3.2: the server generated its certificate and host key under config/ above;
+      # they and the publish output must be ignored.
       - name: Generated secrets are git-ignored
         if: matrix.run
         run: |
-          test -f src/SshAuth.Server/config/tls.pfx || { echo "server didn't create config/tls.pfx"; exit 1; }
-          git check-ignore -q src/SshAuth.Server/config/tls.pfx
+          for f in tls.pfx ssh_host_ed25519_key ssh_host_ed25519_key.pub; do
+            test -f "src/SshAuth.Server/config/$f" || { echo "server didn't create config/$f"; exit 1; }
+            git check-ignore -q "src/SshAuth.Server/config/$f"
+          done
           dirty="$(git status --porcelain)"
           if [ -n "$dirty" ]; then echo "untracked or modified files after build/run:"; echo "$dirty"; exit 1; fi
 

@@ -11,5 +11,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\SshAuth.Server\SshAuth.Server.csproj" />
+    <!-- Client trust code (known_hosts, pinning, connect) runs against the real server. -->
+    <ProjectReference Include="..\..\src\SshAuth.Client\SshAuth.Client.csproj" />
   </ItemGroup>
 </Project>

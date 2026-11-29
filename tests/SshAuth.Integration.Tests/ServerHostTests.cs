@@ -23,6 +23,7 @@ public sealed class ServerHostTests : IAsyncLifetime
         {
             builder.WebHost.UseUrls("https://127.0.0.1:0");
             builder.Configuration["SshAuth:TlsCertificatePath"] = Path.Combine(_configDir, "tls.pfx");
+            builder.Configuration["SshAuth:HostKeyPath"] = Path.Combine(_configDir, "ssh_host_ed25519_key");
         });
         await _app.StartAsync(TestContext.Current.CancellationToken);
     }
@@ -67,7 +68,11 @@ public sealed class ServerHostTests : IAsyncLifetime
         var path = Path.Combine(_configDir, "tls.pfx");
         Assert.True(File.Exists(path));
 
-        await using var second = ServerApp.Create([], b => b.Configuration["SshAuth:TlsCertificatePath"] = path);
+        await using var second = ServerApp.Create([], b =>
+        {
+            b.Configuration["SshAuth:TlsCertificatePath"] = path;
+            b.Configuration["SshAuth:HostKeyPath"] = Path.Combine(_configDir, "ssh_host_ed25519_key");
+        });
 
         Assert.Equal(
             _app!.Services.GetRequiredService<ServerCertificateInfo>().Sha256Base64,

@@ -35,7 +35,7 @@ public class BuildConfigurationTests
     {
         var names = ProjectFiles().Select(Path.GetFileNameWithoutExtension).ToHashSet();
 
-        Assert.Superset(new HashSet<string>(["SshAuth.Core", "SshAuth.Agent", "SshAuth.KeyFile", "SshAuth.Server", "SshAuth.Client", "SshAuth.Core.Tests", "SshAuth.Integration.Tests"]), names!);
+        Assert.Superset(new HashSet<string>(["SshAuth.Core", "SshAuth.Agent", "SshAuth.KeyFile", "SshAuth.Contracts", "SshAuth.Server", "SshAuth.Client", "SshAuth.Core.Tests", "SshAuth.Integration.Tests"]), names!);
     }
 
     [Fact]
@@ -109,6 +109,7 @@ public class BuildConfigurationTests
     [Trait("Roadmap", "0.4")]
     [InlineData("SshAuth.Core")]
     [InlineData("SshAuth.Agent")]
+    [InlineData("SshAuth.Contracts")]
     public void Client_libraries_are_marked_aot_compatible(string assemblyName)
     {
         // IsAotCompatible=true stamps the assembly as trimmable and turns on the AOT analyzers.

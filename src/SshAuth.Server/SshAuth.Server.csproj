@@ -5,6 +5,9 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\SshAuth.Core\SshAuth.Core.csproj" />
+    <ProjectReference Include="..\SshAuth.Contracts\SshAuth.Contracts.csproj" />
+    <!-- The server may load its own host key file; the client may not (roadmap 2.7). -->
+    <ProjectReference Include="..\SshAuth.KeyFile\SshAuth.KeyFile.csproj" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="SshAuth.Integration.Tests" />

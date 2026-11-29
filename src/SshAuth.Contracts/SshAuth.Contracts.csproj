@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Wire DTOs shared by client and server. JSON goes only through the source-generated
+       ContractsJsonContext, so the AOT client never needs reflection (architecture, client AOT rules). -->
+  <PropertyGroup>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+</Project>
