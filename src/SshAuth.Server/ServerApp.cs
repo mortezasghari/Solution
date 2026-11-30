@@ -1,4 +1,5 @@
 using SshAuth.Contracts;
+using SshAuth.Server.Accounts;
 using SshAuth.Server.Identity;
 using SshAuth.Server.Tls;
 
@@ -24,6 +25,8 @@ public static partial class ServerApp
         builder.Services.AddSingleton(hostKey);
         builder.Services.AddSingleton<AuthorityPolicy>();
 
+        AccountServices.Add(builder, options);
+
         builder.WebHost.ConfigureKestrel(kestrel =>
         {
             kestrel.AddServerHeader = false;
@@ -33,10 +36,17 @@ public static partial class ServerApp
         var app = builder.Build();
 
         LogHostKey(app.Logger, hostKey.PublicKey.Fingerprint, hostKey.PublicKey.KeyType, hostKey.Path, hostKey.Generated);
+        AccountServices.Migrate(app.Services);
+
+        app.UseAuthentication();
+        app.UseAuthorization();
+        app.UseRateLimiter();
 
         app.MapGet("/health", (ServerCertificateInfo cert) =>
             Results.Json(new HealthResponse("ok", cert.Sha256Base64), ContractsJsonContext.Default.HealthResponse));
         HostProofEndpoint.Map(app);
+        AuthEndpoints.Map(app);
+        AccountEndpoints.Map(app);
 
         return app;
     }

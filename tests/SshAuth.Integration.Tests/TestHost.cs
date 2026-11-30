@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
 using SshAuth.Server;
 using SshAuth.Server.Identity;
@@ -37,6 +38,8 @@ internal sealed class TestHost : IAsyncDisposable
 
     public string CertSha256 => _app.Services.GetRequiredService<ServerCertificateInfo>().Sha256Base64;
 
+    public IServiceProvider Services => _app.Services;
+
     public static async Task<TestHost> StartAsync(string certPath, string hostKeyPath, int port = 0, Action<WebApplicationBuilder>? configure = null)
     {
         // Port 0 can't be reused for a restart, so pick a free port up front.
@@ -51,6 +54,10 @@ internal sealed class TestHost : IAsyncDisposable
             builder.WebHost.UseUrls($"https://127.0.0.1:{port}");
             builder.Configuration["SshAuth:TlsCertificatePath"] = certPath;
             builder.Configuration["SshAuth:HostKeyPath"] = hostKeyPath;
+            // The database and key ring live next to the certificate, so a restart with the same files keeps accounts and tokens.
+            var directory = Path.GetDirectoryName(certPath)!;
+            builder.Configuration["ConnectionStrings:Default"] = $"Data Source={Path.Combine(directory, "sshpoc.db")}";
+            builder.Configuration["SshAuth:DataProtectionKeysPath"] = Path.Combine(directory, "dp-keys");
             builder.Services.AddSingleton<IStartupFilter>(new RecordRequests(log));
             configure?.Invoke(builder);
         });
@@ -122,6 +129,7 @@ internal sealed class TempConfig : IDisposable
 
     public void Dispose()
     {
+        SqliteConnection.ClearAllPools(); // pooled connections keep the database open, which blocks deletion on Windows
         try
         {
             Directory.Delete(Path, recursive: true);

@@ -5,6 +5,10 @@
   <ItemGroup>
     <!-- Crypto: Ed25519 / X25519 (not in the .NET BCL). Fully managed, AOT-clean. See architecture D7. -->
     <PackageVersion Include="BouncyCastle.Cryptography" Version="2.7.0" />
+    <!-- Server accounts (architecture D10, D11). The server isn't AOT (D9). -->
+    <PackageVersion Include="Microsoft.AspNetCore.Identity.EntityFrameworkCore" Version="10.0.14" />
+    <PackageVersion Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.14" />
+    <PackageVersion Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.14" />
     <!-- Client CLI -->
     <PackageVersion Include="System.CommandLine" Version="3.0.0" />
     <!-- Tests -->

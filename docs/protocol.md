@@ -292,15 +292,22 @@ closed. Ephemeral private keys are discarded after the key derivation.
 ## 7. Accounts and password authentication
 
 JSON over HTTPS. The client sends a password only after the host proof (§4) succeeded
-and the certificate is pinned. Error bodies follow RFC 9457 problem details.
+and the certificate is pinned; it doesn't even ask for the password before that, as ssh
+checks the host key before prompting.
+
+Every `4xx` from these endpoints is an RFC 9457 problem body,
+`application/problem+json`: `{ title, status, detail?, errors? }`. `errors` maps
+Identity's error codes (`PasswordTooShort`, `InvalidUserName`, …) to messages, for a
+`400` from register. A body that isn't JSON of the expected shape, including a `null`
+member, is `400`.
 
 ### 7.1 Endpoints
 
 | Method and path | Auth | Body → response |
 |---|---|---|
-| `POST /auth/register` | none (rate-limited) | `{ username, password }` → `201`, or `409` if the name is taken, or `400` with Identity's validation errors. `403` when `AllowRegistration=false` |
+| `POST /auth/register` | none (rate-limited) | `{ username, password }` → `201 { username }` (the stored, lowercase name), or `409` if the name is taken, or `400` with Identity's validation errors. `403` when `AllowRegistration=false` |
 | `POST /auth/login` | none (rate-limited) | `{ username, password }` → `200 AccessTokenResponse`, otherwise `401` |
-| `POST /auth/refresh` | none | `{ refreshToken }` → `200 AccessTokenResponse`, otherwise `401` |
+| `POST /auth/refresh` | none | `{ refreshToken }` → `200 AccessTokenResponse`, otherwise `401`. Each refresh token works **once** |
 | `GET /account` | any | → `{ username, passwordLoginEnabled, hasPassword, keys: [{ fingerprint, keyType, comment, createdAt, lastUsedAt }] }` |
 | `POST /account/keys` | any | `{ publicKey, comment, ts, nonce, proof }` (§8) → `201`, or `409` if the key belongs to some account (R2) |
 | `DELETE /account/keys/{fingerprint}` | any | → `204`, or `409` if it's the last key and password login is disabled (R4) |
@@ -313,21 +320,38 @@ and the certificate is pinned. Error bodies follow RFC 9457 problem details.
 `{ tokenType: "Bearer", accessToken, expiresIn, refreshToken }`.
 
 "any" means either an SSH-signed request (§3) or `Authorization: Bearer <accessToken>`.
+Until phase 5 adds signed requests, it means a bearer token.
+
+Register and login share a fixed-window rate limit per client address
+(`AuthRateLimitPermits` per `AuthRateLimitWindow`, default 10 a minute). Past it they
+return `429` with a problem body.
 
 ### 7.2 Login rules
 
 `/auth/login` returns the same `401` and the same problem body for every failure: an
 unknown user, a wrong password, password login disabled (for the account or server-wide),
-or a locked-out account. The server then:
-1. Checks `PasswordAuthentication` (server-wide) and `PasswordLoginEnabled` (account).
-2. Calls `SignInManager.CheckPasswordSignInAsync(user, password, lockoutOnFailure: true)`.
-3. For an unknown username, verifies the password against a fixed dummy hash, so the
-   response time doesn't show whether the account exists.
+an account without a password, or a locked-out account. The server logs the actual reason.
+It:
+1. Lowercases and trims the username, and looks the account up.
+2. If there's no such account, `PasswordAuthentication` (server-wide) or
+   `PasswordLoginEnabled` (account) is off, the account has no password, or it's locked
+   out: verifies the password against a fixed dummy hash and returns `401`. The dummy
+   check costs the same PBKDF2 work as a real one, so the response time doesn't show
+   which case it was.
+3. Otherwise calls `SignInManager.CheckPasswordSignInAsync(user, password,
+   lockoutOnFailure: true)`.
 4. On success, signs in with `IdentityConstants.BearerScheme`. The token carries the
    claims in architecture D12, including the security stamp.
 
-`/auth/refresh` rejects a token whose security stamp no longer matches, so disabling or
-changing the password also kills refresh tokens.
+`/auth/refresh`:
+1. Unprotects the token with the bearer scheme's refresh-token protector and checks its
+   expiry. An access token isn't a refresh token, and vice versa.
+2. Inserts the token's SHA-256 into `UsedRefreshTokens`. If it's already there, the token
+   was used before: `401`.
+3. Checks the security stamp (`SignInManager.ValidateSecurityStampAsync`), so disabling or
+   changing the password also kills refresh tokens. Refresh also fails while
+   `PasswordAuthentication` or the account's `PasswordLoginEnabled` is off.
+4. Issues a new access token and a new refresh token.
 
 ### 7.3 Bearer requests
 
@@ -337,7 +361,9 @@ A token issued before R5 rotated the stamp is rejected even if it hasn't expired
 
 ### 7.4 Client session store
 
-`<config dir>/sessions.json`, mode 0600 on Unix:
+`<config dir>/sessions.json`, mode 0600 in a 0700 directory on Unix. Each write goes to a
+temporary file that is then renamed over the old one, so the file is never half written.
+Keys are canonical authorities (§4.1):
 ```json
 {
   "localhost:5001": {
@@ -347,8 +373,15 @@ A token issued before R5 rotated the stamp is rejected even if it hasn't expired
   }
 }
 ```
-The access token is kept in memory only. Each CLI run starts with a refresh. `sshpoc
-logout` deletes the entry.
+`lastWorkingKey` is written from phase 5 on and left out until then. The access token is
+kept in memory only. Each CLI run starts with a refresh and saves the new refresh token
+before using the access token, since the old one is now spent. The client refreshes again
+30 seconds before the access token expires, or once after a `401`, and retries the request
+once. A refused refresh means the session is over: the client says to run `sshpoc login`.
+
+`sshpoc logout` deletes the entry. It's local only: the refresh token isn't revoked on the
+server and stays usable until it expires (7 days). Two clients sharing one session file
+race for the single-use refresh token, and the loser has to log in again.
 
 ## 8. Adding a key: proof of possession (`sshpoc-enroll-v1`)
 

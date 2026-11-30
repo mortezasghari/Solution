@@ -29,7 +29,7 @@ public sealed class ConnectCommandTests : IAsyncLifetime
         var stdout = new StringWriter();
         var stderr = new StringWriter();
         var exit = await ConnectCommand.RunAsync(
-            new ConnectCommand.ConnectRequest(server ?? Host.BaseAddress.ToString(), KnownHosts, AcceptNew: false),
+            new ServerTarget(server ?? Host.BaseAddress.ToString(), KnownHosts, AcceptNew: false),
             prompt, stdout, stderr, TestContext.Current.CancellationToken);
         return (exit, stdout.ToString(), stderr.ToString());
     }
@@ -90,14 +90,14 @@ public sealed class ConnectCommandTests : IAsyncLifetime
     public async Task Accept_new_adds_without_asking_but_never_overrides_a_changed_key()
     {
         var notice = new StringWriter();
-        var (exit, _, _) = await ConnectAsync(new ConnectCommand.AcceptNewPrompt(notice));
+        var (exit, _, _) = await ConnectAsync(new ServerArgs.AcceptNewPrompt(notice));
         Assert.Equal(0, exit);
         Assert.Contains("Permanently added", notice.ToString(), StringComparison.Ordinal);
 
         var (_, other) = OpenSshKeyWriter.GenerateEd25519("other");
         File.WriteAllText(KnownHosts, $"127.0.0.1:{Host.Port} {other.ToText()}\n");
 
-        (exit, _, _) = await ConnectAsync(new ConnectCommand.AcceptNewPrompt(new StringWriter()));
+        (exit, _, _) = await ConnectAsync(new ServerArgs.AcceptNewPrompt(new StringWriter()));
         Assert.Equal(1, exit);
     }
 
@@ -106,7 +106,7 @@ public sealed class ConnectCommandTests : IAsyncLifetime
     {
         var stderr = new StringWriter();
 
-        var (exit, _, _) = await ConnectAsync(new ConnectCommand.NoTerminalPrompt(stderr));
+        var (exit, _, _) = await ConnectAsync(new ServerArgs.NoTerminalPrompt(stderr));
 
         Assert.Equal(1, exit);
         Assert.Contains("--accept-new", stderr.ToString(), StringComparison.Ordinal);
@@ -122,7 +122,7 @@ public sealed class ConnectCommandTests : IAsyncLifetime
     public async Task Console_prompt_wants_a_full_yes(string input, bool expected, int questions)
     {
         var stderr = new StringWriter();
-        var prompt = new ConnectCommand.ConsolePrompt(new StringReader(input), stderr);
+        var prompt = new ServerArgs.ConsolePrompt(new StringReader(input), stderr);
 
         var accepted = await prompt.ConfirmNewHostAsync("example:443", Host.HostKey.PublicKey, TestContext.Current.CancellationToken);
 

@@ -16,7 +16,20 @@ public class ContractsJsonTests
         { new HostProofRequest("chal"), """{"challenge":"chal"}""" },
         { new HostProofResponse("ssh-ed25519 AAAA", "c2ln", "hash"), """{"hostKey":"ssh-ed25519 AAAA","sig":"c2ln","certSha256":"hash"}""" },
         { new ErrorResponse("nope"), """{"error":"nope"}""" },
+        { new ProblemResponse("Bad", 400, "why", new Dictionary<string, string[]> { ["PasswordTooShort"] = ["too short"] }), """{"title":"Bad","status":400,"detail":"why","errors":{"PasswordTooShort":["too short"]}}""" },
+        { new RegisterRequest("alice", "pw"), """{"username":"alice","password":"pw"}""" },
+        { new RegisterResponse("alice"), """{"username":"alice"}""" },
+        { new LoginRequest("alice", "pw"), """{"username":"alice","password":"pw"}""" },
+        { new RefreshRequest("rt"), """{"refreshToken":"rt"}""" },
+        { new AccessTokenResponse("Bearer", "at", 900, "rt"), """{"tokenType":"Bearer","accessToken":"at","expiresIn":900,"refreshToken":"rt"}""" },
+        { new WhoAmIResponse("alice", "pwd"), """{"username":"alice","method":"pwd","fingerprint":null}""" },
+        { new AccountResponse("alice", true, true, [Key]), """{"username":"alice","passwordLoginEnabled":true,"hasPassword":true,"keys":[""" + KeyJson + "]}" },
+        { Key, KeyJson },
     };
+
+    private static readonly AccountKey Key = new("SHA256:x", "ssh-ed25519", "laptop", new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero), null);
+
+    private const string KeyJson = """{"fingerprint":"SHA256:x","keyType":"ssh-ed25519","comment":"laptop","createdAt":"2026-01-02T03:04:05+00:00","lastUsedAt":null}""";
 
     [Theory]
     [MemberData(nameof(Samples))]
@@ -27,7 +40,8 @@ public class ContractsJsonTests
 
         var json = JsonSerializer.Serialize(dto, info);
         Assert.Equal(expectedJson, json);
-        Assert.Equal(dto, JsonSerializer.Deserialize(json, info));
+        // Records with collections compare those by reference, so compare the re-serialized form.
+        Assert.Equal(expectedJson, JsonSerializer.Serialize(JsonSerializer.Deserialize(json, info), info));
     }
 
     [Fact]

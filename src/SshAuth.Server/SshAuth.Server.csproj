@@ -10,6 +10,12 @@
     <ProjectReference Include="..\SshAuth.KeyFile\SshAuth.KeyFile.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Identity.EntityFrameworkCore" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" />
+    <!-- Only for `dotnet ef migrations add`; not shipped. -->
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" PrivateAssets="all" />
+  </ItemGroup>
+  <ItemGroup>
     <InternalsVisibleTo Include="SshAuth.Integration.Tests" />
   </ItemGroup>
 </Project>

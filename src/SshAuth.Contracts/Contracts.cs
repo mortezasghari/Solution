@@ -16,15 +16,56 @@ public sealed record HostProofRequest(string Challenge);
 /// </param>
 public sealed record HostProofResponse(string HostKey, string Sig, string CertSha256);
 
-/// <summary>Body of every 4xx the server returns on its own endpoints.</summary>
+/// <summary>Body of the host-proof endpoint's 4xx responses (§4).</summary>
 public sealed record ErrorResponse(string Error);
+
+/// <summary>
+/// RFC 9457 problem details, the body of every 4xx from the account endpoints (§7).
+/// <paramref name="Errors"/> holds Identity's validation errors by code, for a <c>400</c>.
+/// </summary>
+public sealed record ProblemResponse(string Title, int Status, string? Detail = null, IReadOnlyDictionary<string, string[]>? Errors = null);
+
+/// <summary><c>POST /auth/register</c> (§7.1).</summary>
+public sealed record RegisterRequest(string Username, string Password);
+
+/// <summary>The <c>201</c> body of <c>POST /auth/register</c>: the username as stored (lowercase).</summary>
+public sealed record RegisterResponse(string Username);
+
+/// <summary><c>POST /auth/login</c> (§7.1).</summary>
+public sealed record LoginRequest(string Username, string Password);
+
+/// <summary><c>POST /auth/refresh</c> (§7.1).</summary>
+public sealed record RefreshRequest(string RefreshToken);
+
+/// <summary>Identity's bearer-token response, as <c>MapIdentityApi</c> returns it (§7.1).</summary>
+/// <param name="ExpiresIn">Seconds until <paramref name="AccessToken"/> expires.</param>
+public sealed record AccessTokenResponse(string TokenType, string AccessToken, long ExpiresIn, string RefreshToken);
+
+/// <summary><c>GET /whoami</c>. <paramref name="Method"/> is <c>pwd</c> or <c>sshkey</c>; the fingerprint is set for <c>sshkey</c>.</summary>
+public sealed record WhoAmIResponse(string Username, string Method, string? Fingerprint = null);
+
+/// <summary><c>GET /account</c> (§7.1).</summary>
+public sealed record AccountResponse(string Username, bool PasswordLoginEnabled, bool HasPassword, IReadOnlyList<AccountKey> Keys);
+
+/// <summary>One SSH key on an account, as listed by <c>GET /account</c>.</summary>
+public sealed record AccountKey(string Fingerprint, string KeyType, string Comment, DateTimeOffset CreatedAt, DateTimeOffset? LastUsedAt);
 
 [JsonSourceGenerationOptions(
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     RespectRequiredConstructorParameters = true,
+    RespectNullableAnnotations = true,
     UnmappedMemberHandling = JsonUnmappedMemberHandling.Skip)]
 [JsonSerializable(typeof(HealthResponse))]
 [JsonSerializable(typeof(HostProofRequest))]
 [JsonSerializable(typeof(HostProofResponse))]
 [JsonSerializable(typeof(ErrorResponse))]
+[JsonSerializable(typeof(ProblemResponse))]
+[JsonSerializable(typeof(RegisterRequest))]
+[JsonSerializable(typeof(RegisterResponse))]
+[JsonSerializable(typeof(LoginRequest))]
+[JsonSerializable(typeof(RefreshRequest))]
+[JsonSerializable(typeof(AccessTokenResponse))]
+[JsonSerializable(typeof(WhoAmIResponse))]
+[JsonSerializable(typeof(AccountResponse))]
+[JsonSerializable(typeof(AccountKey))]
 public sealed partial class ContractsJsonContext : JsonSerializerContext;

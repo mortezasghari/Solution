@@ -9,6 +9,9 @@ riderModule.iml
 **/config/*_key
 **/config/*_key.pub
 **/config/*.pfx
+**/config/*.db
+**/config/*.db-*
+**/config/dp-keys/
 
 # Publish output
 artifacts/

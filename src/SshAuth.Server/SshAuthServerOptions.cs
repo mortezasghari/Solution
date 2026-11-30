@@ -15,4 +15,22 @@ public sealed class SshAuthServerOptions
     /// to" (plus 127.0.0.1 and [::1] for localhost). Required when binding to a wildcard address.
     /// </summary>
     public string[] PublicAuthorities { get; set; } = [];
+
+    /// <summary>Data Protection key ring; it protects bearer tokens, so it must persist for tokens to survive a restart.</summary>
+    public string DataProtectionKeysPath { get; set; } = "config/dp-keys";
+
+    /// <summary>Like <c>sshd_config</c>: when false, <c>/auth/register</c> returns <c>403</c> (R6).</summary>
+    public bool AllowRegistration { get; set; } = true;
+
+    /// <summary>Like <c>sshd_config</c>'s <c>PasswordAuthentication</c>: when false, no account can log in or refresh with a password (R6).</summary>
+    public bool PasswordAuthentication { get; set; } = true;
+
+    public TimeSpan AccessTokenLifetime { get; set; } = TimeSpan.FromMinutes(15);
+
+    public TimeSpan RefreshTokenLifetime { get; set; } = TimeSpan.FromDays(7);
+
+    /// <summary>Register and login requests allowed per client address per <see cref="AuthRateLimitWindow"/>; more get <c>429</c>.</summary>
+    public int AuthRateLimitPermits { get; set; } = 10;
+
+    public TimeSpan AuthRateLimitWindow { get; set; } = TimeSpan.FromMinutes(1);
 }

@@ -10,4 +10,9 @@ var root = new RootCommand("sshpoc: SSH-key authenticated client (proof of conce
     ProbeTlsCommand.Create(),
 };
 
+foreach (var command in AccountCommands.Create())
+{
+    root.Subcommands.Add(command);
+}
+
 return await root.Parse(args).InvokeAsync();

@@ -31,7 +31,20 @@ internal sealed class PinnedServer : IDisposable
         Http = new HttpClient(new ReproveHandler(this) { InnerHandler = _transport }) { BaseAddress = server };
     }
 
+    /// <summary>Requests with no credentials (the host proof's own client is separate).</summary>
     public HttpClient Http { get; }
+
+    /// <summary>
+    /// A client whose requests pass through <paramref name="outer"/> (for example one that adds
+    /// credentials) and then over the pinned connection. The handlers share this instance's transport,
+    /// which <see cref="Dispose"/> releases, so the returned client must not outlive it.
+    /// </summary>
+    public HttpClient CreateClient(DelegatingHandler outer)
+    {
+        ArgumentNullException.ThrowIfNull(outer);
+        outer.InnerHandler = new ReproveHandler(this) { InnerHandler = _transport };
+        return new HttpClient(outer, disposeHandler: false) { BaseAddress = _server };
+    }
 
     public ServerPin Pin => Volatile.Read(ref _pin);
 

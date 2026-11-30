@@ -188,9 +188,11 @@ Comes before passwords: the client must never send a password to a server it has
 
 **Done when:** the client trusts the server only through its pinned SSH host key.
 
-Status: **done on linux-x64**: 1109 tests, none skipped. The native binary ran the
-"End-to-end" script locally. The other platforms are proven by the CI run of the commit
-that ticks these items.
+Status: **done**. CI run 46315185262 (commit `2435e88`) is green on all seven jobs. The
+"End-to-end" step passed with the native binary on linux-x64/arm64, osx-arm64 and
+win-x64/arm64: refused without a terminal, stored with `--accept-new`, silent on the second
+run, and refused a changed key with OpenSSH's warning. Core tests: 1058 on Linux and macOS
+with none skipped, and 1050 on Windows with the same 8 skips as phase 2.
 
 Findings:
 - `Base64Url.TryDecodeFromChars` throws `FormatException` for invalid characters. The
@@ -204,28 +206,51 @@ Findings:
 
 ## Phase 4: Accounts and password authentication
 
-- [ ] **4.1** Server: EF Core + SQLite `AppDbContext` with Identity tables and the first migration (D11)
-  Proof: `Roadmap=4.1` (migrations apply to an empty database; the model has no pending changes)
-- [ ] **4.2** Identity setup (D10): `AddIdentityCore<AppUser>` with `SignInManager`, username and password rules, lockout, the bearer-token scheme, and Data Protection keys persisted to `config/dp-keys`
-  Proof: `Roadmap=4.2` (accept/reject tables for usernames and passwords; lockout after 5 failures for 5 minutes; tokens stay valid across a server restart)
-- [ ] **4.3** Endpoints `/auth/register`, `/auth/login`, `/auth/refresh` (§7.1, §7.2), with the dummy-hash check for unknown users and a rate limit on register and login
+- [x] **4.1** Server: EF Core + SQLite `AppDbContext` with Identity tables, `UsedRefreshTokens` and the first migration (D11), applied at startup; the database file is created with mode 0600
+  Proof: `Roadmap=4.1` (migrations apply to an empty database and again as a no-op; the model has no pending changes; the server creates and migrates its database on first start, mode 0600; a relative path resolves against the content root); CI step "Generated secrets are git-ignored" (`sshpoc.db` and `dp-keys`)
+- [x] **4.2** Identity setup (D10): `AddIdentityCore<AppUser>` with `SignInManager`, username and password rules, lockout, the bearer-token scheme, and Data Protection keys persisted to `config/dp-keys`
+  Proof: `Roadmap=4.2`:
+  - accept/reject tables: 7 usernames accepted (case folded to lowercase, spaces trimmed) and 13 rejected (length, first character, symbols, non-ASCII, a Cyrillic look-alike, a zero-width space); 4 passwords accepted and 3 rejected
+  - lockout after 5 failures for 5 minutes, even for the right password; 4 failures and a success reset the count
+  - access and refresh tokens stay valid across a server restart; the key ring directory is mode 0700
+- [x] **4.3** Endpoints `/auth/register`, `/auth/login`, `/auth/refresh` (§7.1, §7.2), with the dummy-hash check for unknown users and a rate limit on register and login
   Proof: `Roadmap=4.3`:
-  - register → `201`; a duplicate → `409`; an invalid name or password → `400` with Identity's errors
+  - register → `201` with the stored name; a duplicate in any case → `409`; 8 concurrent registrations of one name create one account; an invalid name or password → `400` with Identity's errors; 9 malformed bodies → `400`
   - wrong password, unknown user and a locked-out account all get an identical `401` body
-  - unknown-user login takes as long as a wrong password (within a tolerance)
-  - refresh issues new tokens and a used or garbage refresh token → `401`
-  - the rate limit returns `429`
-- [ ] **4.4** `GET /whoami` and `GET /account` for bearer requests
-  Proof: `Roadmap=4.4` (correct username and `pwd` method; no token or an expired token → `401`)
-- [ ] **4.5** Server-wide switches `AllowRegistration` and `PasswordAuthentication` (R6)
-  Proof: `Roadmap=4.5` (register → `403` when disabled; login → `401` when password authentication is off, even for valid credentials)
-- [ ] **4.6** Client: hidden password prompt and `--password-stdin`; `SessionStore` (§7.4); a `DelegatingHandler` that adds the bearer token and refreshes it; all over the phase 3 pin
-  Proof: `Roadmap=4.6` (the session file has mode 0600 and the §7.4 format; refresh runs once when the access token expires; a password is never sent before the host proof; `--password-stdin` reads one line)
-- [ ] **4.7** Client CLI: `register <username>`, `login <username>`, `logout`, `whoami`
-  Proof: `Roadmap=4.7`; CI step "End-to-end" (the native binary runs register, login, whoami and logout against a test server)
+  - unknown-user login takes as long as a wrong password (median ratio between 0.5 and 2)
+  - refresh issues new tokens that work; a used, concurrently reused, garbage, expired or access token → `401`
+  - the rate limit returns `429` for register and login, and doesn't apply to refresh
+- [x] **4.4** `GET /whoami` and `GET /account` for bearer requests
+  Proof: `Roadmap=4.4` (correct username and `pwd` method; the account's state, with each account seeing only itself; no token, a garbage token, a refresh token or an expired token → `401`, and a refresh brings access back)
+- [x] **4.5** Server-wide switches `AllowRegistration` and `PasswordAuthentication` (R6)
+  Proof: `Roadmap=4.5` (register → `403` when disabled, while existing accounts still log in; login → the same `401` as a wrong password when password authentication is off, even for valid credentials, and refresh → `401`)
+- [x] **4.6** Client: hidden password prompt and `--password-stdin`; `SessionStore` (§7.4); a `DelegatingHandler` that adds the bearer token and refreshes it; all over the phase 3 pin
+  Proof: `Roadmap=4.6`:
+  - the session file has mode 0600 (in a 0700 directory, tightened on rewrite) and the §7.4 format; no temp files are left; a corrupt file is an error naming it
+  - refresh runs once when the server says the access token expired, and before sending a token within 30 seconds of its expiry; each refresh saves the new refresh token; a refused refresh asks to log in again
+  - a password is never sent before the host proof, and isn't even asked for when the host is declined or its key changed
+  - `--password-stdin` reads one line; the hidden prompt handles backspace (whole surrogate pairs) and never echoes
+- [x] **4.7** Client CLI: `register <username>`, `login <username>`, `logout`, `whoami`
+  Proof: `Roadmap=4.7` (the full cycle; case folding; a taken name, a short password and a wrong password → 1 with the server's reason; an interactive register asks twice; a spent refresh token asks to log in again; logout is local and per server; non-https → 2; unreachable → 2); CI step "End-to-end" (the native binary runs register, a refused wrong password, login, whoami twice, logout, and a refused whoami against a test server)
 
 **Done when:** `sshpoc register alice && sshpoc login alice && sshpoc whoami` prints
 `alice (pwd)` from the AOT binary.
+
+Status: **done on linux-x64**: 1239 tests, none skipped. The native binary ran the
+"End-to-end" script locally and printed `alice (pwd)`. The other platforms are proven by
+the CI run of the commit that ticks these items.
+
+Findings:
+- `UserManager.CreateAsync` validates the password before the username and stops at the
+  first failure, so one `400` never reports both. The username validators run together.
+- `MapIdentityApi`'s refresh tokens can be redeemed again and again until they expire. Ours
+  are single use (D10), which makes a stolen refresh token visible but also means two
+  clients can't share a session file.
+- EF Core puts the model snapshot at a path built from `--namespace`. Omit the option:
+  `--output-dir Accounts/Migrations` already gives the right namespace.
+- A `bool` column with a database default makes EF warn, because `false` can't be told
+  apart from "not set". `PasswordLoginEnabled` has no database default; the C# default is
+  `true`.
 
 ---
 

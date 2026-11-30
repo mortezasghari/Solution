@@ -106,7 +106,7 @@ jobs:
             echo "sshpoc accepted --key-file; the client must sign only through ssh-agent"; exit 1
           fi
 
-      # Roadmap 3.6 (and later phases): the native client against a real server on this OS. The
+      # Roadmap 3.6, 4.7 (and later phases): the native client against a real server on this OS. The
       # server is only "nice to have" cross-platform, but the client's trust logic must be proven on
       # every OS, and this is the simplest real peer.
       - name: End-to-end
@@ -127,6 +127,7 @@ jobs:
 
           dotnet run --project src/SshAuth.Server -- --Urls "$url" \
             --SshAuth:TlsCertificatePath "$tmp/tls.pfx" --SshAuth:HostKeyPath "$tmp/ssh_host_ed25519_key" \
+            --SshAuth:DataProtectionKeysPath "$tmp/dp-keys" --ConnectionStrings:Default "Data Source=$tmp/sshpoc.db" \
             > "$RUNNER_TEMP/e2e-server.log" 2>&1 &
           for i in $(seq 1 90); do
             curl -skf "$url/health" > /dev/null && break
@@ -148,13 +149,25 @@ jobs:
           "$bin" connect --server "$url" --known-hosts "$kh" < /dev/null 2> "$tmp/second.err"
           test ! -s "$tmp/second.err"
 
+          echo "accounts: register, login, whoami, logout"
+          export XDG_CONFIG_HOME="$tmp/xdg" APPDATA="$tmp/appdata" # keep sessions.json out of the runner's profile
+          pw='correct horse battery'
+          printf '%s\n' "$pw" | "$bin" register Alice --server "$url" --known-hosts "$kh" --password-stdin
+          if printf 'wrong password!!\n' | "$bin" login alice --server "$url" --known-hosts "$kh" --password-stdin; then echo "a wrong password was accepted"; exit 1; fi
+          printf '%s\n' "$pw" | "$bin" login alice --server "$url" --known-hosts "$kh" --password-stdin
+          "$bin" whoami --server "$url" --known-hosts "$kh" | tr -d '\r' | tee "$tmp/whoami.txt"
+          test "$(cat "$tmp/whoami.txt")" = "alice (pwd)"
+          "$bin" whoami --server "$url" --known-hosts "$kh" > /dev/null # a second run, on the refresh token the first one saved
+          "$bin" logout --server "$url"
+          if "$bin" whoami --server "$url" --known-hosts "$kh" 2> /dev/null; then echo "whoami worked after logout"; exit 1; fi
+
           echo "changed host key: refused loudly"
           "$keygen" -q -t ed25519 -N "" -f "$tmp/impostor"
           echo "127.0.0.1:5101 $(cut -d' ' -f1,2 "$tmp/impostor.pub" | tr -d '\r')" > "$kh"
           if "$bin" connect --server "$url" --known-hosts "$kh" --accept-new 2> "$tmp/changed.err"; then echo "a changed host key was accepted"; exit 1; fi
           grep -qF "REMOTE HOST IDENTIFICATION HAS CHANGED" "$tmp/changed.err"
 
-          { echo "### sshpoc connect (${{ matrix.rid }})"; echo '```'; cat "$tmp/first.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          { echo "### sshpoc connect, whoami (${{ matrix.rid }})"; echo '```'; cat "$tmp/first.txt" "$tmp/whoami.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
       # Answers the roadmap question "which TLS version does the client negotiate on this OS?".
       # Informational only: the server isn't required to run on every OS.
@@ -169,13 +182,13 @@ jobs:
           done
           ./artifacts/${{ matrix.rid }}/sshpoc probe-tls 127.0.0.1:5001 | tee -a "$GITHUB_STEP_SUMMARY"
 
-      # Roadmap 0.10/3.2: the server generated its certificate and host key under config/ above;
-      # they and the publish output must be ignored.
+      # Roadmap 0.10/3.2/4.1: the server generated its certificate, host key, database and Data
+      # Protection key ring under config/ above; they and the publish output must be ignored.
       - name: Generated secrets are git-ignored
         if: matrix.run
         run: |
-          for f in tls.pfx ssh_host_ed25519_key ssh_host_ed25519_key.pub; do
-            test -f "src/SshAuth.Server/config/$f" || { echo "server didn't create config/$f"; exit 1; }
+          for f in tls.pfx ssh_host_ed25519_key ssh_host_ed25519_key.pub sshpoc.db dp-keys; do
+            test -e "src/SshAuth.Server/config/$f" || { echo "server didn't create config/$f"; exit 1; }
             git check-ignore -q "src/SshAuth.Server/config/$f"
           done
           dirty="$(git status --porcelain)"

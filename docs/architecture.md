@@ -98,10 +98,10 @@ Rules enforced by the server:
 | Relay of a signed request to another server that trusts the same key | Signed data covers the host and the TLS certificate hash |
 | Signature reused in another context (git signing, SSH login, our other proofs) | SSHSIG namespaces, one per purpose |
 | Tampered request body or query | Body hash and raw request target are signed |
-| **Online password guessing** | Identity lockout (5 failures, then 5 minutes) plus a rate limit on `/auth/login` |
+| **Online password guessing** | Identity lockout (5 failures, then 5 minutes) plus a per-address rate limit on `/auth/login` and `/auth/register` |
 | **Offline cracking of a leaked database** | Identity's PBKDF2 password hasher; minimum length 12 |
-| **Username enumeration through login timing** | Unknown usernames still run a dummy hash check; every failure gets the same response |
-| **Stolen password token** | Short access-token lifetime; security-stamp check on every request (R5) |
+| **Username enumeration through login timing** | Unknown usernames, locked-out accounts and disabled password logins still run a dummy hash check; every failure gets the same response. (Registration still reveals a taken name with `409`, as most sign-up forms do) |
+| **Stolen password token** | Short access-token lifetime; security-stamp check on every request (R5). Refresh tokens work once, so a copied one dies when either party uses it |
 | **Claiming someone else's public key** | Proof of possession when adding a key (R1) |
 | **Locking yourself out** | R3 and R4 |
 | Removed key keeps a long-lived hub connection | Removing a key aborts that key's hub connections (R5) |
@@ -323,12 +323,21 @@ The endpoints are about 100 lines over `UserManager` and `SignInManager`. Respon
 match `MapIdentityApi` (`AccessTokenResponse`), so switching later is easy.
 
 Identity settings:
-- usernames are 3–32 characters from `[a-z0-9._-]`, compared case-insensitively
+- usernames are 3–32 characters from `[a-z0-9._-]` and start with a letter or digit (so a
+  name can't look like a command-line option). They're compared case-insensitively by
+  storing them lowercase: `Alice` registers and logs in as `alice`. Surrounding spaces
+  are trimmed; anything non-ASCII, including look-alikes, is rejected
 - passwords are at least 12 characters, with no character-class rules (NIST SP 800-63B)
 - lockout after 5 failures, for 5 minutes
 
 Bearer tokens are protected by ASP.NET Data Protection. Its key ring is persisted to
-`config/dp-keys` so tokens survive a server restart.
+`config/dp-keys` (mode 0700) so tokens survive a server restart. On Linux and macOS the
+keys are stored unencrypted, like the host key next to them.
+
+Refresh tokens are **single use**, which `MapIdentityApi` doesn't do: `/auth/refresh`
+records the SHA-256 of each token it redeems, and a second redemption, even a concurrent
+one, gets `401`. A thief who copies a refresh token gets one use at most, and the owner's
+next refresh then fails, which shows that something is wrong.
 
 ### D11: SQLite through EF Core
 One file, no server process, and it runs on all three OSes. The tables are Identity's
@@ -343,8 +352,11 @@ plus `SshKeys`:
 | `Comment` | from the client, like the authorized_keys comment |
 | `CreatedAt`, `LastUsedAt` | `LastUsedAt` is updated at most once a minute per key |
 
-`AppUser : IdentityUser` adds `PasswordLoginEnabled` (bool, default true). Schema changes
-use EF Core migrations.
+`AppUser : IdentityUser` adds `PasswordLoginEnabled` (bool, default true). A
+`UsedRefreshTokens` table (token hash as the primary key, expiry) makes refresh tokens
+single use (D10); expired rows are deleted on each refresh. Schema changes use EF Core
+migrations, created with the repo's local `dotnet ef` tool (`dotnet tool restore`) and
+applied at startup. The database file is created with mode 0600: it holds password hashes.
 
 This replaces the earlier `authorized_keys` file. The SshSig handler looks keys up
 through `ISshKeyStore`, so a file-based store could come back later as another
@@ -444,6 +456,8 @@ Server (`appsettings.json`):
     "PasswordAuthentication": true,
     "AccessTokenLifetime": "00:15:00",
     "RefreshTokenLifetime": "7.00:00:00",
+    "AuthRateLimitPermits": 10,
+    "AuthRateLimitWindow": "00:01:00",
     "Chat": {
       "MaxDevicesPerAccount": 10,
       "MaxOneTimePrekeysPerDevice": 200,
