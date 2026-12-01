@@ -18,7 +18,15 @@ internal sealed class ServerArgs
 {
     public const string DefaultServer = "https://localhost:5001";
 
-    public Option<string> Server { get; } = new("--server") { Description = "Server URL", DefaultValueFactory = _ => DefaultServer };
+    /// <param name="serverOptional">For commands that work without a server: <c>--server</c> then has no default.</param>
+    public ServerArgs(bool serverOptional = false)
+    {
+        Server = serverOptional
+            ? new Option<string>("--server") { Description = "Server URL" }
+            : new Option<string>("--server") { Description = "Server URL", DefaultValueFactory = _ => DefaultServer };
+    }
+
+    public Option<string> Server { get; }
 
     public Option<string?> KnownHosts { get; } = new("--known-hosts") { Description = "known_hosts file (default: <config dir>/known_hosts)" };
 
@@ -35,6 +43,9 @@ internal sealed class ServerArgs
         parse.GetValue(Server)!,
         parse.GetValue(KnownHosts) ?? ClientPaths.ForCurrentUser().KnownHostsFile,
         parse.GetValue(AcceptNew));
+
+    /// <summary>The target, or null when <c>--server</c> wasn't given (only with <c>serverOptional</c>).</summary>
+    public ServerTarget? ReadOptional(ParseResult parse) => parse.GetValue(Server) is null ? null : Read(parse);
 
     /// <summary>How an unknown host is handled: <c>--accept-new</c>, an interactive question, or a refusal without a terminal.</summary>
     public static IHostKeyPrompt ConsolePromptFor(ServerTarget target) =>

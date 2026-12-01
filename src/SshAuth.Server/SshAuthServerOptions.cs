@@ -33,4 +33,10 @@ public sealed class SshAuthServerOptions
     public int AuthRateLimitPermits { get; set; } = 10;
 
     public TimeSpan AuthRateLimitWindow { get; set; } = TimeSpan.FromMinutes(1);
+
+    /// <summary>How far a signed request's or key proof's <c>ts</c> may be from the server's clock (§3.3 step 3). Nonces are kept for twice this.</summary>
+    public TimeSpan ClockSkew { get; set; } = TimeSpan.FromMinutes(1);
+
+    /// <summary>The largest body an SSH-signed request may have; it's buffered to be hashed (§3.3 step 5). Larger gets <c>413</c>.</summary>
+    public long MaxBodyBytesForSigning { get; set; } = 1024 * 1024;
 }

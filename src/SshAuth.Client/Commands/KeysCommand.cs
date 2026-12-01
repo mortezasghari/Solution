@@ -1,18 +1,32 @@
 using System.CommandLine;
 using SshAuth.Agent;
+using SshAuth.Client.Accounts;
 
 namespace SshAuth.Client.Commands;
 
 /// <summary>
 /// <c>sshpoc keys</c>: lists the agent's identities in <c>ssh-add -l</c> format. Exit codes follow
-/// ssh-add: 0 keys listed, 1 agent has no keys, 2 no agent reachable.
+/// ssh-add: 0 keys listed, 1 agent has no keys, 2 no agent reachable. With <c>--server</c> it also marks
+/// the keys that are on the account this client authenticates as there (roadmap 5.7).
 /// </summary>
 internal static class KeysCommand
 {
     public static Command Create()
     {
-        var command = new Command("keys", "List the keys held by ssh-agent");
-        command.SetAction((_, ct) => RunAsync(AgentTransports.FromEnvironment(), Console.Out, Console.Error, ct));
+        var server = new ServerArgs(serverOptional: true);
+        var auth = new AuthArgs();
+        var command = new Command("keys", "List the keys held by ssh-agent (with --server: and which are on your account there)");
+        server.AddTo(command);
+        auth.AddTo(command);
+        command.SetAction((parse, ct) =>
+        {
+            if (server.ReadOptional(parse) is not { } target)
+            {
+                return RunAsync(AgentTransports.FromEnvironment(), Console.Out, Console.Error, ct);
+            }
+
+            return AccountCommands.AnnotateAgentKeysAsync(target, auth.Read(parse), ClientPaths.ForCurrentUser().SessionsFile, AccountCommands.ConsoleIo(target), TimeProvider.System, ct);
+        });
         return command;
     }
 
@@ -63,7 +77,7 @@ internal static class KeysCommand
             : $"- {identity.KeyType} {comment} (unsupported: {identity.UnsupportedReason})";
     }
 
-    private static string DisplayType(string keyType) => keyType switch
+    internal static string DisplayType(string keyType) => keyType switch
     {
         Core.Ssh.SshKeyTypes.Ed25519 => "ED25519",
         Core.Ssh.SshKeyTypes.Rsa => "RSA",

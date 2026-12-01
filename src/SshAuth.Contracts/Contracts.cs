@@ -44,11 +44,18 @@ public sealed record AccessTokenResponse(string TokenType, string AccessToken, l
 /// <summary><c>GET /whoami</c>. <paramref name="Method"/> is <c>pwd</c> or <c>sshkey</c>; the fingerprint is set for <c>sshkey</c>.</summary>
 public sealed record WhoAmIResponse(string Username, string Method, string? Fingerprint = null);
 
-/// <summary><c>GET /account</c> (§7.1).</summary>
-public sealed record AccountResponse(string Username, bool PasswordLoginEnabled, bool HasPassword, IReadOnlyList<AccountKey> Keys);
+/// <summary><c>GET /account</c> (§7.1). <paramref name="Id"/> is what a proof of possession binds to (§8).</summary>
+public sealed record AccountResponse(string Id, string Username, bool PasswordLoginEnabled, bool HasPassword, IReadOnlyList<AccountKey> Keys);
 
-/// <summary>One SSH key on an account, as listed by <c>GET /account</c>.</summary>
+/// <summary>One SSH key on an account, as listed by <c>GET /account</c> and returned by <c>POST /account/keys</c>.</summary>
 public sealed record AccountKey(string Fingerprint, string KeyType, string Comment, DateTimeOffset CreatedAt, DateTimeOffset? LastUsedAt);
+
+/// <summary><c>POST /account/keys</c> (§8).</summary>
+/// <param name="PublicKey">Text form, <c>type base64</c>.</param>
+/// <param name="Ts">Unix time in seconds.</param>
+/// <param name="Nonce">16 random bytes, base64url without padding.</param>
+/// <param name="Proof">Base64 SSHSIG over the <c>sshpoc-enroll-v1</c> message, made with the new key.</param>
+public sealed record AddKeyRequest(string PublicKey, string Comment, long Ts, string Nonce, string Proof);
 
 [JsonSourceGenerationOptions(
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
@@ -68,4 +75,5 @@ public sealed record AccountKey(string Fingerprint, string KeyType, string Comme
 [JsonSerializable(typeof(WhoAmIResponse))]
 [JsonSerializable(typeof(AccountResponse))]
 [JsonSerializable(typeof(AccountKey))]
+[JsonSerializable(typeof(AddKeyRequest))]
 public sealed partial class ContractsJsonContext : JsonSerializerContext;

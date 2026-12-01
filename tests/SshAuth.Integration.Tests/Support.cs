@@ -137,3 +137,181 @@ internal sealed class FixedPasswords(bool interactive, params string[] passwords
         return Task.FromResult(_next < passwords.Length ? passwords[_next++] : null);
     }
 }
+
+/// <summary>Signers for tests. The client never loads key files (D2); tests may, to stand in for the agent.</summary>
+internal static class TestSigners
+{
+    public static SshAuth.KeyFile.FileKeySigner Ed25519(string comment = "test") =>
+        SshAuth.KeyFile.FileKeySigner.Parse(SshAuth.KeyFile.OpenSshKeyWriter.GenerateEd25519(comment).PrivateKeyFile);
+
+    /// <summary>A key from tests/vectors (made by ssh-keygen): ecdsa-p256, rsa-2048, …</summary>
+    public static SshAuth.KeyFile.FileKeySigner Vector(string name) =>
+        SshAuth.KeyFile.FileKeySigner.Parse(File.ReadAllText(Path.Combine(RepoRoot, "tests", "vectors", "data", "keys", name)), name);
+
+    private static string RepoRoot { get; } = FindRoot();
+
+    private static string FindRoot()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "Solution.slnx")))
+            {
+                return dir.FullName;
+            }
+        }
+
+        throw new InvalidOperationException("Solution.slnx not found");
+    }
+}
+
+/// <summary>An RSA key of any size, to test the server's size floor (OpenSSH won't make one below 1024 bits).</summary>
+internal sealed class RsaTestSigner(int bits) : SshAuth.Agent.ISshSigner, IDisposable
+{
+    private readonly System.Security.Cryptography.RSA _rsa = System.Security.Cryptography.RSA.Create(bits);
+
+    public SshPublicKey PublicKey => RsaPublicKey.FromParameters(_rsa.ExportParameters(includePrivateParameters: false));
+
+    public ValueTask<SshSignature> SignAsync(ReadOnlyMemory<byte> data, CancellationToken cancellationToken = default) =>
+        ValueTask.FromResult(new SshSignature(SshKeyTypes.RsaSha512, _rsa.SignData(data.Span, System.Security.Cryptography.HashAlgorithmName.SHA512, System.Security.Cryptography.RSASignaturePadding.Pkcs1)));
+
+    public void Dispose() => _rsa.Dispose();
+}
+
+/// <summary>Stands in for ssh-agent: these signers, in this order, with comments key-0, key-1, …</summary>
+internal sealed class FixedKeys(params SshAuth.Agent.ISshSigner[] signers) : SshAuth.Client.Accounts.IKeySource
+{
+    public int Lists { get; private set; }
+
+    public Task<IReadOnlyList<SshAuth.Client.Accounts.AgentKey>> ListAsync(CancellationToken cancellationToken)
+    {
+        Lists++;
+        return Task.FromResult<IReadOnlyList<SshAuth.Client.Accounts.AgentKey>>([.. signers.Select((s, i) => new SshAuth.Client.Accounts.AgentKey(s, $"key-{i}"))]);
+    }
+}
+
+/// <summary>Every log line the server writes, by category, so tests can check the reason behind a bare 401.</summary>
+internal sealed class LogCapture : Microsoft.Extensions.Logging.ILoggerProvider
+{
+    private readonly System.Collections.Concurrent.ConcurrentQueue<(string Category, string Message)> _lines = new();
+
+    public IReadOnlyList<(string Category, string Message)> Lines => [.. _lines];
+
+    public bool Contains(string text) => _lines.Any(l => l.Message.Contains(text, StringComparison.Ordinal));
+
+    public Microsoft.Extensions.Logging.ILogger CreateLogger(string categoryName) => new Logger(categoryName, _lines);
+
+    public void Dispose()
+    {
+    }
+
+    private sealed class Logger(string category, System.Collections.Concurrent.ConcurrentQueue<(string, string)> lines) : Microsoft.Extensions.Logging.ILogger
+    {
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+            lines.Enqueue((category, formatter(state, exception)));
+    }
+}
+
+/// <summary>Signed requests (§3) and key proofs (§8) built field by field, so each can be made wrong on purpose.</summary>
+internal static class Signed
+{
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    /// <param name="signedBody">The body the signature covers, when it should differ from the one sent.</param>
+    /// <param name="tamper">Changes the request after it was signed.</param>
+    public static async Task<HttpResponseMessage> SendAsync(
+        HttpClient http,
+        SshAuth.Agent.ISshSigner key,
+        string certSha256,
+        HttpMethod method,
+        string path,
+        string? body = null,
+        long? ts = null,
+        string? nonce = null,
+        string? authority = null,
+        string? target = null,
+        string? signedBody = null,
+        Action<HttpRequestMessage>? tamper = null)
+    {
+        var header = await HeaderAsync(http, key, certSha256, method, path, body, ts, nonce, authority, target, signedBody);
+        using var request = Request(http, method, path, body, header);
+        tamper?.Invoke(request);
+        return await http.SendAsync(request, Ct);
+    }
+
+    public static async Task<string> HeaderAsync(
+        HttpClient http,
+        SshAuth.Agent.ISshSigner key,
+        string certSha256,
+        HttpMethod method,
+        string path,
+        string? body = null,
+        long? ts = null,
+        string? nonce = null,
+        string? authority = null,
+        string? target = null,
+        string? signedBody = null)
+    {
+        var uri = new Uri(http.BaseAddress!, path);
+        return await SshAuth.Client.Accounts.RequestSigner.SignAsync(
+            key,
+            method.Method,
+            authority ?? Authority.FromUri(uri),
+            target ?? uri.PathAndQuery,
+            SignedRequest.BodySha256(System.Text.Encoding.UTF8.GetBytes(signedBody ?? body ?? string.Empty)),
+            certSha256,
+            ts ?? DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+            nonce ?? SignedRequest.NewNonce(),
+            Ct);
+    }
+
+    public static HttpRequestMessage Request(HttpClient http, HttpMethod method, string path, string? body, string? authorization)
+    {
+        var request = new HttpRequestMessage(method, new Uri(http.BaseAddress!, path));
+        if (body is not null)
+        {
+            request.Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json");
+        }
+
+        if (authorization is not null)
+        {
+            request.Headers.TryAddWithoutValidation("Authorization", authorization);
+        }
+
+        return request;
+    }
+
+    /// <summary>A §8 proof for <paramref name="key"/>, with any field overridden.</summary>
+    public static async Task<AddKeyRequest> ProofAsync(
+        SshAuth.Agent.ISshSigner key,
+        string authority,
+        string accountId,
+        string certSha256,
+        long? ts = null,
+        string? nonce = null,
+        string comment = "test",
+        SshPublicKey? claimed = null,
+        string ns = KeyEnrollment.Namespace)
+    {
+        var publicKey = (claimed ?? key.PublicKey).ToText();
+        var at = ts ?? DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var n = nonce ?? SignedRequest.NewNonce();
+        var message = KeyEnrollment.BuildMessage(authority, accountId, publicKey, at, n, certSha256);
+        var proof = await SshAuth.Agent.SshSigSigner.SignSshSigAsync(key, ns, message, cancellationToken: Ct);
+        return new AddKeyRequest(publicKey, comment, at, n, Convert.ToBase64String(proof.ToBlob()));
+    }
+
+    public static Task<HttpResponseMessage> PostKeyAsync(HttpClient http, string accessToken, AddKeyRequest request)
+    {
+        var message = new HttpRequestMessage(HttpMethod.Post, "account/keys")
+        {
+            Content = JsonContent.Create(request, ContractsJsonContext.Default.AddKeyRequest),
+        };
+        message.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", accessToken);
+        return http.SendAsync(message, Ct);
+    }
+}

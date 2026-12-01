@@ -236,9 +236,11 @@ Findings:
 **Done when:** `sshpoc register alice && sshpoc login alice && sshpoc whoami` prints
 `alice (pwd)` from the AOT binary.
 
-Status: **done on linux-x64**: 1239 tests, none skipped. The native binary ran the
-"End-to-end" script locally and printed `alice (pwd)`. The other platforms are proven by
-the CI run of the commit that ticks these items.
+Status: **done**. CI run 46492129306 (commit `f55124f`) is green on all seven jobs. The
+"End-to-end" step's account flow passed with the native binary on linux-x64/arm64,
+osx-arm64 and win-x64/arm64: register, a refused wrong password, login, `alice (pwd)` twice
+on saved refresh tokens, logout, and a refused whoami. sessions.json went under
+`XDG_CONFIG_HOME` on Linux and macOS and under `APPDATA` on Windows.
 
 Findings:
 - `UserManager.CreateAsync` validates the password before the username and stops at the
@@ -256,25 +258,53 @@ Findings:
 
 ## Phase 5: SSH keys on accounts and signed requests
 
-- [ ] **5.1** `SshKeys` table and migration; `ISshKeyStore` (lookup by fingerprint, add, remove)
-  Proof: `Roadmap=5.1` (the unique fingerprint index holds under concurrent inserts; cascade delete with the user; `LastUsedAt` is throttled)
-- [ ] **5.2** `POST /account/keys` with proof of possession (§8), `DELETE /account/keys/{fp}`, keys listed in `GET /account`
-  Proof: `Roadmap=5.2` (a valid proof → `201`; a proof made for another account, server, certificate or key, or a stale ts, or a reused nonce → rejected; a key on another account → `409`; RSA under 2048 bits → rejected; remove → `204`)
-- [ ] **5.3** `CanonicalRequest` builder (§3.1) in Core, shared by client and server
-  Proof: `Roadmap=5.3` (known-answer strings; the raw target is kept encoded; always LF; the hash of an empty body; a lowercased authority)
-- [ ] **5.4** `SshSigAuthenticationHandler` with the full §3.3 validation: timestamp window, `NonceCache` with insert-if-absent semantics, body hash with a buffering limit, raw target from `IHttpRequestFeature`, generic `401` with the reason logged on the server
+- [x] **5.1** `SshKeys` table and migration; `ISshKeyStore` (lookup by fingerprint, add, remove)
+  Proof: `Roadmap=5.1` (add, find, list and remove, each account seeing only its own keys; 16 concurrent inserts of one key across two accounts add it once; deleting an account removes its keys through the foreign key's `ON DELETE CASCADE`; `LastUsedAt` is written at most once a minute, even from a stale read; a row whose fingerprint doesn't match its blob isn't trusted)
+- [x] **5.2** `POST /account/keys` with proof of possession (§8), `DELETE /account/keys/{fp}`, keys listed in `GET /account`
+  Proof: `Roadmap=5.2`:
+  - a valid proof → `201` for Ed25519, ECDSA P-256/384/521 and RSA 2048/3072; the key shows in `GET /account`, which also returns the account id the proof binds to
+  - a proof for another account, server, certificate or namespace, or signed by another key, a timestamp 61 seconds off either way, a malformed nonce, a reused nonce or a replayed request → the same `400`, with the reason in the server log
+  - the key on another account, or added twice → `409`; RSA 1024 → `400` "Key too weak" even with a valid proof; a malformed body, a malformed or DSA key, or a bad comment → `400`; no authentication → `401`
+  - remove → `204` (a fingerprint with `/` and `+`, percent-encoded); a key not on the caller's account → `404`, and the owner keeps it
+- [x] **5.3** `CanonicalRequest` builder (§3.1) in Core, shared by client and server
+  Proof: `Roadmap=5.3` (byte-identical to the `canonical-request` test vector, and `ssh-keygen`'s signatures over that vector verify for all six keys; the raw target is kept encoded; always LF with no trailing newline; the hash of an empty body; a lowercased authority with its port; every field changes the message; a line break in any field is refused; the header round-trips and 16 malformed headers are rejected; the scheme is matched case-insensitively and exactly; the enrollment message)
+- [x] **5.4** `SshSigAuthenticationHandler` with the full §3.3 validation: timestamp window, `NonceCache` with insert-if-absent semantics, body hash with a buffering limit, raw target from `IHttpRequestFeature`, generic `401` with the reason logged on the server
   Proof: `Roadmap=5.4`:
-  - one test per §3.3 step: malformed header, unknown key, stale ts, replayed nonce (including two concurrent requests), oversized body → `413`, modified body, modified query, wrong host, wrong certificate hash, a removed key
-  - each returns an identical `401`, and the specific reason appears in the log
-- [ ] **5.5** `Default` policy scheme that picks SshSig or Bearer by header prefix, with the same claims from both (D12)
-  Proof: `Roadmap=5.5` (both methods give the same `NameIdentifier`/`Name` and the correct `amr`; an unknown scheme → `401`)
-- [ ] **5.6** Client: `SshSigHandler` signs each request; method selection as in D13, remembering the last working key
-  Proof: `Roadmap=5.6` (`--key` uses only that key; agent keys are tried in order after a `401`; the remembered key goes first; it falls back to the password session; `--auth` forces one method)
-- [ ] **5.7** Client CLI: `account keys add [--key <fp>] [--comment]` (the proof of possession is signed through the agent), `account keys list`, `account keys remove <fp>`; `keys` (agent identities) shows which ones are on the account
-  Proof: `Roadmap=5.7`; CI step "End-to-end" (add a key while logged in by password, then `logout`, then `whoami` shows `sshkey`)
+  - one test per §3.3 step: malformed headers (5 shapes, and two `Authorization` headers), unknown key, removed key, a `keyid` naming another enrolled key, stale ts (±61 s, and far off) while ±60 s passes, replayed nonce (sequential, across keys, and 12 concurrent copies of which exactly one gets in), oversized body → `413` (with and without `Content-Length`), modified body, query or method, a signature over the decoded target, wrong host, a `Host` the server doesn't serve, wrong certificate hash, another namespace
+  - each returns an identical `401` (`WWW-Authenticate: SshSig`, empty body, same headers), and the specific reason appears in the handler's log
+  - a signed request records `LastUsedAt`, and the endpoint can still read a body that was hashed
+- [x] **5.5** `Default` policy scheme that picks SshSig or Bearer by header prefix, with the same claims from both (D12)
+  Proof: `Roadmap=5.5` (both methods give the same `NameIdentifier`/`Name` and the correct `amr`, the fingerprint only for `sshkey` and the security stamp only for `pwd`; `GET /account` sees the same account; `sshsig` in lower case works; no header, `Basic`, `Negotiate`, a garbage bearer token, `SshSigX` or a bearer token in an SshSig header → `401`; a bad signature doesn't break anonymous endpoints)
+- [x] **5.6** Client: `SshSigHandler` signs each request; method selection as in D13, remembering the last working key
+  Proof: `Roadmap=5.6`:
+  - `--key` uses only that key, with no fallback to other keys or the password; a key the agent doesn't hold fails before anything is sent
+  - agent keys are tried in order after a `401` and the one that worked is saved; the remembered key goes first, and one that stopped working falls back to the rest; within one run the working key is reused directly
+  - it falls back to the password session, but a working key wins and leaves the refresh token untouched; no agent in `auto` mode means the password
+  - `--auth password` skips the keys, `--auth key` never uses the password, and without an agent it's an error; with nothing to try the message says how to log in
+  - a body is resent with each key tried; sessions.json keeps a key-only entry, and logout keeps the remembered key
+- [x] **5.7** Client CLI: `account keys add [--key <fp>] [--comment]` (the proof of possession is signed through the agent), `account keys list`, `account keys remove <fp>`; `keys` (agent identities) shows which ones are on the account
+  Proof: `Roadmap=5.7` (add, logout, then `whoami` prints `alice (sshkey SHA256:…)`; add while signed in by another key; several agent keys without `--key`, a key the agent doesn't hold, or an empty agent → 2; adding a key that's already there is a no-op; a key on someone else's account → 1; with no way in it says to log in; list shows comments and last use; remove forgets the remembered key; removing an unknown key → 1; `keys --server` marks the keys on the account; the commands parse, and there's no key-file option); CI step "End-to-end" (with a real ssh-agent: `account keys add` while logged in by password, `account keys list`, `keys --server`, `logout`, `whoami` shows `sshkey`, `--auth password` is refused, and after `account keys remove` signed by that key, `whoami` is refused)
 
 **Done when:** after `sshpoc account keys add`, `sshpoc logout && sshpoc whoami` prints
 `alice (sshkey SHA256:…)`.
+
+Status: **done on linux-x64**: 1408 tests, none skipped. The native binary ran the
+"End-to-end" script locally against OpenSSH's ssh-agent and printed
+`alice (sshkey SHA256:…)`. The other platforms are proven by the CI run of the commit that
+ticks these items.
+
+Findings:
+- A `DelegatingHandler` disposes its inner handler. The pinned server's transport sits at
+  the end of every authenticated client's chain, so the auth handler must not be disposed
+  with the command; only the `HttpClient` (created with `disposeHandler: false`) is.
+- `sessions.json` writes no `null` members, so every member of `SessionEntry` needs a default:
+  a key-only entry has no username or refresh token, and reading it back would otherwise fail.
+- A bare `Authorization: SshSig` (no parameters) must still reach the SshSig handler, or it
+  gets the bearer handler's challenge. Client and server now share one scheme check.
+- The bearer ticket's scheme is `Identity.Bearer:AccessToken`, not the scheme name; claims
+  are what's compared, not the scheme.
+- EF logs a unique-index violation at error level even when the code expects it, so adding a
+  key checks for the fingerprint first and leaves the index to settle real races.
 
 ---
 

@@ -23,8 +23,9 @@ public class ContractsJsonTests
         { new RefreshRequest("rt"), """{"refreshToken":"rt"}""" },
         { new AccessTokenResponse("Bearer", "at", 900, "rt"), """{"tokenType":"Bearer","accessToken":"at","expiresIn":900,"refreshToken":"rt"}""" },
         { new WhoAmIResponse("alice", "pwd"), """{"username":"alice","method":"pwd","fingerprint":null}""" },
-        { new AccountResponse("alice", true, true, [Key]), """{"username":"alice","passwordLoginEnabled":true,"hasPassword":true,"keys":[""" + KeyJson + "]}" },
+        { new AccountResponse("id-1", "alice", true, true, [Key]), """{"id":"id-1","username":"alice","passwordLoginEnabled":true,"hasPassword":true,"keys":[""" + KeyJson + "]}" },
         { Key, KeyJson },
+        { new AddKeyRequest("ssh-ed25519 AAAA", "laptop", 1764280000, "n", "p"), """{"publicKey":"ssh-ed25519 AAAA","comment":"laptop","ts":1764280000,"nonce":"n","proof":"p"}""" },
     };
 
     private static readonly AccountKey Key = new("SHA256:x", "ssh-ed25519", "laptop", new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero), null);

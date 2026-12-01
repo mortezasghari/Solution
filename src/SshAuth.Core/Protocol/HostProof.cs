@@ -18,26 +18,7 @@ public static class HostProof
     public static string NewChallenge() => Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(ChallengeLength));
 
     /// <summary>True for exactly 32 bytes in canonical base64url without padding.</summary>
-    public static bool IsValidChallenge(string? challenge)
-    {
-        if (challenge is null || challenge.Length != Base64Url.GetEncodedLength(ChallengeLength))
-        {
-            return false;
-        }
-
-        Span<byte> bytes = stackalloc byte[ChallengeLength + 3];
-        try
-        {
-            // "Try" only covers the destination size: invalid characters throw.
-            return Base64Url.TryDecodeFromChars(challenge, bytes, out var written)
-                   && written == ChallengeLength
-                   && Base64Url.EncodeToString(bytes[..written]) == challenge; // rejects non-canonical trailing bits
-        }
-        catch (FormatException)
-        {
-            return false;
-        }
-    }
+    public static bool IsValidChallenge(string? challenge) => Base64UrlToken.IsValid(challenge, ChallengeLength);
 
     /// <summary>The signed message: four <c>\n</c>-joined lines, no trailing newline.</summary>
     public static byte[] BuildMessage(string authority, string challenge, string tlsCertSha256) =>

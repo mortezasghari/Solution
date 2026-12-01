@@ -32,4 +32,4 @@ without using the SSH protocol itself.
 
 ## Status
 
-Phases 0–4 done: core crypto, ssh-agent signing, the server host key with `known_hosts` and certificate pinning (`sshpoc connect`), and accounts with password login (`sshpoc register`, `login`, `whoami`, `logout`). Next: phase 5, SSH keys on accounts and signed requests. See [docs/roadmap.md](docs/roadmap.md).
+Phases 0–5 done: core crypto, ssh-agent signing, the server host key with `known_hosts` and certificate pinning (`sshpoc connect`), accounts with password login (`sshpoc register`, `login`, `whoami`, `logout`), and SSH keys on accounts with every request signed through the agent (`sshpoc account keys add|list|remove`). Next: phase 6, managing sign-in methods. See [docs/roadmap.md](docs/roadmap.md).

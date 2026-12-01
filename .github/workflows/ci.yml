@@ -106,7 +106,7 @@ jobs:
             echo "sshpoc accepted --key-file; the client must sign only through ssh-agent"; exit 1
           fi
 
-      # Roadmap 3.6, 4.7 (and later phases): the native client against a real server on this OS. The
+      # Roadmap 3.6, 4.7, 5.7 (and later phases): the native client against a real server on this OS. The
       # server is only "nice to have" cross-platform, but the client's trust logic must be proven on
       # every OS, and this is the simplest real peer.
       - name: End-to-end
@@ -158,8 +158,30 @@ jobs:
           "$bin" whoami --server "$url" --known-hosts "$kh" | tr -d '\r' | tee "$tmp/whoami.txt"
           test "$(cat "$tmp/whoami.txt")" = "alice (pwd)"
           "$bin" whoami --server "$url" --known-hosts "$kh" > /dev/null # a second run, on the refresh token the first one saved
+
+          echo "SSH key: add it through the agent while logged in by password, log out, whoami signs with it"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            add=/c/Windows/System32/OpenSSH/ssh-add.exe # the agent service from the steps above (it still holds their keys)
+          else
+            add=ssh-add
+            eval "$(ssh-agent -s -a "$tmp/agent.sock")" > /dev/null
+            trap 'kill "$SSH_AGENT_PID"' EXIT
+          fi
+          "$keygen" -q -t ed25519 -N "" -C ci-e2e -f "$tmp/id_e2e"
+          "$add" "$tmp/id_e2e"
+          fp="$("$keygen" -l -E sha256 -f "$tmp/id_e2e.pub" | awk '{print $2}')"
+          "$bin" account keys add --key "$fp" --comment ci --server "$url" --known-hosts "$kh" | tee "$tmp/added.txt"
+          "$bin" account keys list --server "$url" --known-hosts "$kh" | tee "$tmp/list.txt"
+          grep -qF "$fp ci (ED25519)" "$tmp/list.txt"
+          "$bin" keys --server "$url" --known-hosts "$kh" | tr -d '\r' | grep -F "$fp" | grep -qF "[on alice@127.0.0.1:5101]"
           "$bin" logout --server "$url"
-          if "$bin" whoami --server "$url" --known-hosts "$kh" 2> /dev/null; then echo "whoami worked after logout"; exit 1; fi
+          "$bin" whoami --server "$url" --known-hosts "$kh" | tr -d '\r' | tee -a "$tmp/whoami.txt" > "$tmp/whoami-key.txt"
+          test "$(cat "$tmp/whoami-key.txt")" = "alice (sshkey $fp)"
+          if "$bin" whoami --auth password --server "$url" --known-hosts "$kh" 2> /dev/null; then echo "--auth password worked after logout"; exit 1; fi
+
+          echo "removing the key, signed by that key: then nothing gets in"
+          "$bin" account keys remove "$fp" --server "$url" --known-hosts "$kh"
+          if "$bin" whoami --server "$url" --known-hosts "$kh" 2> /dev/null; then echo "whoami worked after the key was removed and the session ended"; exit 1; fi
 
           echo "changed host key: refused loudly"
           "$keygen" -q -t ed25519 -N "" -f "$tmp/impostor"
@@ -167,7 +189,7 @@ jobs:
           if "$bin" connect --server "$url" --known-hosts "$kh" --accept-new 2> "$tmp/changed.err"; then echo "a changed host key was accepted"; exit 1; fi
           grep -qF "REMOTE HOST IDENTIFICATION HAS CHANGED" "$tmp/changed.err"
 
-          { echo "### sshpoc connect, whoami (${{ matrix.rid }})"; echo '```'; cat "$tmp/first.txt" "$tmp/whoami.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          { echo "### sshpoc connect, whoami, account keys (${{ matrix.rid }})"; echo '```'; cat "$tmp/first.txt" "$tmp/whoami.txt" "$tmp/added.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
       # Answers the roadmap question "which TLS version does the client negotiate on this OS?".
       # Informational only: the server isn't required to run on every OS.

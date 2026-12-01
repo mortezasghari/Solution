@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using SshAuth.Server;
 using SshAuth.Server.Identity;
 using SshAuth.Server.Tls;
@@ -20,11 +21,12 @@ internal sealed class TestHost : IAsyncDisposable
 {
     private readonly WebApplication _app;
 
-    private TestHost(WebApplication app, int port, RequestLog log)
+    private TestHost(WebApplication app, int port, RequestLog log, LogCapture logs)
     {
         _app = app;
         Port = port;
         Log = log;
+        Logs = logs;
     }
 
     public int Port { get; }
@@ -33,6 +35,9 @@ internal sealed class TestHost : IAsyncDisposable
 
     /// <summary>Paths of every request this instance received.</summary>
     public RequestLog Log { get; }
+
+    /// <summary>Everything the server logged.</summary>
+    public LogCapture Logs { get; }
 
     public ServerHostKey HostKey => _app.Services.GetRequiredService<ServerHostKey>();
 
@@ -49,8 +54,10 @@ internal sealed class TestHost : IAsyncDisposable
         }
 
         var log = new RequestLog();
+        var logs = new LogCapture();
         var app = ServerApp.Create([], builder =>
         {
+            builder.Logging.AddProvider(logs);
             builder.WebHost.UseUrls($"https://127.0.0.1:{port}");
             builder.Configuration["SshAuth:TlsCertificatePath"] = certPath;
             builder.Configuration["SshAuth:HostKeyPath"] = hostKeyPath;
@@ -62,7 +69,7 @@ internal sealed class TestHost : IAsyncDisposable
             configure?.Invoke(builder);
         });
         await app.StartAsync(TestContext.Current.CancellationToken);
-        return new TestHost(app, port, log);
+        return new TestHost(app, port, log, logs);
     }
 
     public static int FreePort()

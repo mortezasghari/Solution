@@ -47,7 +47,7 @@ public sealed class AccountCommandTests : IAsyncLifetime
         RunAsync(io => AccountCommands.LoginAsync(Target, username, Sessions, io, Ct), new FixedPasswords(false, password));
 
     private Task<Result> WhoAmIAsync() =>
-        RunAsync(io => AccountCommands.WhoAmIAsync(Target, Sessions, io, TimeProvider.System, Ct));
+        RunAsync(io => AccountCommands.WhoAmIAsync(Target, AuthOptions.Default, Sessions, io, TimeProvider.System, Ct));
 
     private async Task<Result> LogoutAsync(string? server = null)
     {
@@ -160,7 +160,7 @@ public sealed class AccountCommandTests : IAsyncLifetime
         Assert.Equal(0, (await LoginAsync("alice", Password)).Exit);
         var entry = new SessionStore(Sessions).Get($"127.0.0.1:{Host.Port}")!;
         using (var api = new AccountApi(Host.BaseAddress))
-        using (var spent = await api.RefreshAsync(entry.RefreshToken))
+        using (var spent = await api.RefreshAsync(entry.RefreshToken!))
         {
             Assert.Equal(HttpStatusCode.OK, spent.StatusCode);
         }
@@ -222,7 +222,7 @@ public sealed class AccountCommandTests : IAsyncLifetime
     {
         var target = Target with { Server = $"https://127.0.0.1:{TestHost.FreePort()}" };
 
-        var result = await RunAsync(io => AccountCommands.WhoAmIAsync(target, Sessions, io, TimeProvider.System, Ct));
+        var result = await RunAsync(io => AccountCommands.WhoAmIAsync(target, AuthOptions.Default, Sessions, io, TimeProvider.System, Ct));
 
         Assert.Equal(2, result.Exit);
     }

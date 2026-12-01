@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Threading.RateLimiting;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.BearerToken;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Identity;
@@ -30,7 +31,12 @@ internal static class AccountServices
         CreatePrivateDirectory(keyRing);
         services.AddDataProtection().SetApplicationName("sshpoc").PersistKeysToFileSystem(new DirectoryInfo(keyRing));
 
-        services.AddAuthentication(IdentityConstants.BearerScheme).AddBearerToken(IdentityConstants.BearerScheme);
+        // One policy scheme in front of both handlers (architecture D12): endpoints only say RequireAuthorization.
+        services.AddAuthentication(AuthSchemes.Default)
+            .AddPolicyScheme(AuthSchemes.Default, "SshSig or bearer", policy => policy.ForwardDefaultSelector = AuthSchemes.Select)
+            .AddBearerToken(IdentityConstants.BearerScheme)
+            .AddScheme<AuthenticationSchemeOptions, SshSigAuthenticationHandler>(AuthSchemes.SshSig, displayName: null, _ => { });
+        services.AddSingleton<NonceCache>();
         services.AddOptions<BearerTokenOptions>(IdentityConstants.BearerScheme).Configure<TimeProvider>((bearer, time) =>
         {
             bearer.BearerTokenExpiration = options.AccessTokenLifetime;
@@ -62,6 +68,7 @@ internal static class AccountServices
             .AddClaimsPrincipalFactory<AuthClaims.PasswordPrincipalFactory>();
 
         services.AddSingleton<DummyPasswordHash>();
+        services.AddScoped<ISshKeyStore, EfSshKeyStore>();
 
         services.AddRateLimiter(limiter =>
         {

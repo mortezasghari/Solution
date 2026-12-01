@@ -392,6 +392,14 @@ still unexpired, because disabling the password rotates the security stamp.
 
 `--auth key|password` forces one method.
 
+Every attempt is a new signature with a new nonce, and a `401` means the server never ran
+the request, so moving on to the next key is safe even for a `POST`; the body is buffered
+so it can be sent again. Once a key works it's tried first for the rest of the run, and
+once all keys failed the run goes straight to the password session. With `--key` there's
+no fallback, to the password or to other keys. `account keys add` uses `--key` for the key
+being added, not for authentication. Without an agent, `auto` uses the password session;
+`--auth key` fails.
+
 ### D14: Chat identity is rooted in the account's SSH keys
 SSH keys can only sign. `ssh-agent` won't do Diffie-Hellman with them, and RSA and ECDSA
 keys aren't key-agreement keys anyway. So each client device generates its own chat keys,

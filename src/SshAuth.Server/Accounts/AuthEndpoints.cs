@@ -1,4 +1,3 @@
-using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.AspNetCore.Authentication.BearerToken;
@@ -168,28 +167,4 @@ internal static partial class AuthEndpoints
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Refresh refused: {Reason}")]
     private static partial void LogRefreshRefused(ILogger logger, string reason);
-}
-
-/// <summary><c>GET /whoami</c> and <c>GET /account</c> (§7.1).</summary>
-internal static class AccountEndpoints
-{
-    public static void Map(WebApplication app)
-    {
-        app.MapGet("/whoami", (ClaimsPrincipal principal) => Results.Json(
-            new WhoAmIResponse(principal.Identity!.Name!, principal.FindFirstValue(AuthClaims.Method) ?? AuthClaims.Password, principal.FindFirstValue(AuthClaims.KeyFingerprint)),
-            ContractsJsonContext.Default.WhoAmIResponse)).RequireAuthorization();
-
-        app.MapGet("/account", async (ClaimsPrincipal principal, UserManager<AppUser> users) =>
-        {
-            var user = await users.GetUserAsync(principal);
-            if (user is null)
-            {
-                return Results.Unauthorized(); // deleted since the token was issued
-            }
-
-            return Results.Json(
-                new AccountResponse(user.UserName!, user.PasswordLoginEnabled, user.PasswordHash is not null, []),
-                ContractsJsonContext.Default.AccountResponse);
-        }).RequireAuthorization();
-    }
 }

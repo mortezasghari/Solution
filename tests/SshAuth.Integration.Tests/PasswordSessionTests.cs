@@ -118,7 +118,7 @@ public sealed class PasswordSessionTests : IAsyncLifetime
     {
         await SignUpAsync();
         var store = new SessionStore(Sessions);
-        var original = store.Get(Authority)!.RefreshToken;
+        var original = store.Get(Authority)!.RefreshToken!;
 
         using (var pinned = await PinnedServer.ConnectAsync(Host.BaseAddress, new KnownHostsStore(KnownHosts), new RecordingPrompt(false), Ct))
         using (var session = new PasswordSession(pinned.Http, store, Authority, store.Get(Authority)!, TimeProvider.System))
@@ -126,7 +126,7 @@ public sealed class PasswordSessionTests : IAsyncLifetime
             await session.GetAccessTokenAsync(null, Ct);
         }
 
-        var saved = store.Get(Authority)!.RefreshToken;
+        var saved = store.Get(Authority)!.RefreshToken!;
         Assert.NotEqual(original, saved);
         using var api = new AccountApi(Host.BaseAddress);
         using (var old = await api.RefreshAsync(original))
@@ -144,7 +144,7 @@ public sealed class PasswordSessionTests : IAsyncLifetime
         await SignUpAsync();
         var store = new SessionStore(Sessions);
         using (var api = new AccountApi(Host.BaseAddress))
-        using (var stolen = await api.RefreshAsync(store.Get(Authority)!.RefreshToken))
+        using (var stolen = await api.RefreshAsync(store.Get(Authority)!.RefreshToken!))
         {
             Assert.Equal(HttpStatusCode.OK, stolen.StatusCode); // someone else redeemed it first
         }

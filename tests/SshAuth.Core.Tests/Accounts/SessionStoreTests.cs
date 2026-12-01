@@ -109,8 +109,8 @@ public sealed class SessionStoreTests : IDisposable
 
     [Theory]
     [InlineData("not json")]
-    [InlineData("""{"a:443": {"username": "alice"}}""")]
-    [InlineData("""{"a:443": {"username": null, "refreshToken": "x"}}""")]
+    [InlineData("""{"a:443": {"username": 5, "refreshToken": "x"}}""")]
+    [InlineData("""{"a:443": []}""")]
     public void A_corrupt_file_is_an_error_that_names_it(string content)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(Store().Path)!);
@@ -128,5 +128,33 @@ public sealed class SessionStoreTests : IDisposable
         File.WriteAllText(Store().Path, """{"a:443": {"username": "alice", "refreshToken": "x", "future": 1}}""");
 
         Assert.Equal(new SessionEntry("alice", "x"), Store().Get("a:443"));
+    }
+
+    [Fact]
+    [Trait("Roadmap", "5.6")]
+    public void A_key_only_entry_round_trips_without_password_fields()
+    {
+        Store().Set("a:443", new SessionEntry(LastWorkingKey: "SHA256:k"));
+
+        Assert.Equal(new SessionEntry(null, null, "SHA256:k"), Store().Get("a:443"));
+        Assert.False(Store().Get("a:443")!.HasPasswordSession);
+        Assert.DoesNotContain("username", File.ReadAllText(Store().Path), StringComparison.Ordinal);
+        Assert.DoesNotContain("hasPasswordSession", File.ReadAllText(Store().Path), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    [Trait("Roadmap", "5.6")]
+    public void Logout_forgets_the_password_session_but_keeps_the_last_working_key()
+    {
+        Store().Set("a:443", new SessionEntry("alice", "rt", "SHA256:k"));
+        Store().Set("b:443", new SessionEntry("bob", "rt"));
+
+        Assert.True(Store().RemovePasswordSession("a:443"));
+        Assert.True(Store().RemovePasswordSession("b:443"));
+
+        Assert.Equal(new SessionEntry(null, null, "SHA256:k"), Store().Get("a:443"));
+        Assert.Null(Store().Get("b:443")); // nothing left, so the entry is gone
+        Assert.False(Store().RemovePasswordSession("a:443")); // no password session any more
+        Assert.False(Store().RemovePasswordSession("c:443"));
     }
 }

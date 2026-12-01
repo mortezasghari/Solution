@@ -13,17 +13,38 @@ internal sealed class SessionExpiredException(string message) : Exception(messag
 /// one with the refresh token when there is none, it is about to expire, or the server refused it,
 /// and saves every new refresh token, since the server accepts each one only once.
 /// </summary>
-internal sealed class PasswordSession(HttpClient pinned, SessionStore store, string authority, SessionEntry entry, TimeProvider time) : IDisposable
+internal sealed class PasswordSession : IDisposable
 {
     /// <summary>Refresh a little early, so a token doesn't expire between the check and its arrival.</summary>
     private static readonly TimeSpan ExpiryMargin = TimeSpan.FromSeconds(30);
 
     private readonly SemaphoreSlim _lock = new(1, 1);
-    private SessionEntry _entry = entry;
+    private readonly HttpClient _pinned;
+    private readonly SessionStore _store;
+    private readonly string _authority;
+    private readonly TimeProvider _time;
+    private readonly string _username;
+    private string _refreshToken;
     private string? _accessToken;
     private DateTimeOffset _expiresAt;
 
-    public string Username => _entry.Username;
+    public PasswordSession(HttpClient pinned, SessionStore store, string authority, SessionEntry entry, TimeProvider time)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        if (!entry.HasPasswordSession)
+        {
+            throw new ArgumentException("the entry has no password session", nameof(entry));
+        }
+
+        _pinned = pinned;
+        _store = store;
+        _authority = authority;
+        _time = time;
+        _username = entry.Username!;
+        _refreshToken = entry.RefreshToken!;
+    }
+
+    public string Username => _username;
 
     /// <summary>How many refreshes this session made.</summary>
     public int RefreshCount { get; private set; }
@@ -37,7 +58,7 @@ internal sealed class PasswordSession(HttpClient pinned, SessionStore store, str
         await _lock.WaitAsync(cancellationToken);
         try
         {
-            if (_accessToken is not null && _accessToken != rejected && time.GetUtcNow() < _expiresAt - ExpiryMargin)
+            if (_accessToken is not null && _accessToken != rejected && _time.GetUtcNow() < _expiresAt - ExpiryMargin)
             {
                 return _accessToken;
             }
@@ -52,21 +73,22 @@ internal sealed class PasswordSession(HttpClient pinned, SessionStore store, str
 
     private async Task<string> RefreshAsync(CancellationToken cancellationToken)
     {
-        using var response = await pinned.PostAsJsonAsync("auth/refresh", new RefreshRequest(_entry.RefreshToken), ContractsJsonContext.Default.RefreshRequest, cancellationToken);
+        using var response = await _pinned.PostAsJsonAsync("auth/refresh", new RefreshRequest(_refreshToken), ContractsJsonContext.Default.RefreshRequest, cancellationToken);
         if (response.StatusCode == HttpStatusCode.Unauthorized)
         {
-            throw new SessionExpiredException($"the session for {_entry.Username} on {authority} has expired or was revoked; log in again with: sshpoc login {_entry.Username}");
+            throw new SessionExpiredException($"the session for {_username} on {_authority} has expired or was revoked; log in again with: sshpoc login {_username}");
         }
 
         response.EnsureSuccessStatusCode();
         var tokens = await response.Content.ReadFromJsonAsync(ContractsJsonContext.Default.AccessTokenResponse, cancellationToken)
             ?? throw new HttpRequestException("empty refresh response");
 
-        // The old refresh token is spent now; save the new one before anything else can fail.
-        _entry = _entry with { RefreshToken = tokens.RefreshToken };
-        store.Set(authority, _entry);
+        // The old refresh token is spent now; save the new one before anything else can fail. The entry is
+        // re-read so a LastWorkingKey written meanwhile survives.
+        _refreshToken = tokens.RefreshToken;
+        _store.Set(_authority, (_store.Get(_authority) ?? new SessionEntry(null, null)) with { Username = _username, RefreshToken = _refreshToken });
         _accessToken = tokens.AccessToken;
-        _expiresAt = time.GetUtcNow() + TimeSpan.FromSeconds(tokens.ExpiresIn);
+        _expiresAt = _time.GetUtcNow() + TimeSpan.FromSeconds(tokens.ExpiresIn);
         RefreshCount++;
         return _accessToken;
     }

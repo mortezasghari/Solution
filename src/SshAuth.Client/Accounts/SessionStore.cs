@@ -4,8 +4,13 @@ using System.Text.Json.Serialization;
 namespace SshAuth.Client.Accounts;
 
 /// <summary>One server's entry in <c>sessions.json</c> (protocol.md §7.4).</summary>
-/// <param name="LastWorkingKey">The agent key that last authenticated to this server (phase 5, D13).</param>
-internal sealed record SessionEntry(string Username, string RefreshToken, string? LastWorkingKey = null);
+/// <param name="Username">With <paramref name="RefreshToken"/>, the password session; both null when there is none.</param>
+/// <param name="LastWorkingKey">The agent key that last authenticated to this server, tried first next time (D13).</param>
+internal sealed record SessionEntry(string? Username = null, string? RefreshToken = null, string? LastWorkingKey = null)
+{
+    [JsonIgnore]
+    public bool HasPasswordSession => Username is not null && RefreshToken is not null;
+}
 
 /// <summary>
 /// <c>&lt;config dir&gt;/sessions.json</c>: refresh tokens by canonical authority. The access token
@@ -39,6 +44,32 @@ internal sealed class SessionStore(string path)
 
         Save(sessions);
         return true;
+    }
+
+    /// <summary>
+    /// Forgets the password session (<c>sshpoc logout</c>) but keeps <see cref="SessionEntry.LastWorkingKey"/>,
+    /// which is no secret. The entry goes away when nothing is left in it.
+    /// </summary>
+    /// <returns>Whether there was a password session.</returns>
+    public bool RemovePasswordSession(string authority)
+    {
+        var sessions = Load();
+        if (!sessions.TryGetValue(authority, out var entry))
+        {
+            return false;
+        }
+
+        if (entry.LastWorkingKey is null)
+        {
+            sessions.Remove(authority);
+        }
+        else
+        {
+            sessions[authority] = entry with { Username = null, RefreshToken = null };
+        }
+
+        Save(sessions);
+        return entry.HasPasswordSession;
     }
 
     private SortedDictionary<string, SessionEntry> Load()

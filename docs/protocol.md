@@ -136,6 +136,16 @@ Authorization: SshSig keyid="SHA256:…", ts="1764280000", nonce="…", sig="<ba
 Every failure returns `401` with `WWW-Authenticate: SshSig` and no reason in the response.
 The reason is logged on the server only.
 
+Details:
+- The scheme name is matched case-insensitively (`SshSig`, `sshsig`), as for any HTTP
+  authentication scheme. A request with two `Authorization` headers is malformed.
+- The header is strict: exactly `keyid`, `ts`, `nonce` and `sig`, each once and quoted, in any
+  order; `ts` is plain decimal digits; the nonce is 16 bytes of canonical base64url.
+- A body over `MaxBodyBytesForSigning` gets `413` instead of `401`, whether or not the
+  request has a `Content-Length`.
+- Nonces of signed requests and of key proofs (§8) share one cache under separate prefixes.
+- On success the key's `LastUsedAt` is updated, at most once a minute.
+
 The nonce is inserted before the signature is verified so concurrent replays can't race.
 The cost is that a forged request with a fresh nonce uses a cache slot, which is
 acceptable for a PoC.
@@ -308,9 +318,9 @@ member, is `400`.
 | `POST /auth/register` | none (rate-limited) | `{ username, password }` → `201 { username }` (the stored, lowercase name), or `409` if the name is taken, or `400` with Identity's validation errors. `403` when `AllowRegistration=false` |
 | `POST /auth/login` | none (rate-limited) | `{ username, password }` → `200 AccessTokenResponse`, otherwise `401` |
 | `POST /auth/refresh` | none | `{ refreshToken }` → `200 AccessTokenResponse`, otherwise `401`. Each refresh token works **once** |
-| `GET /account` | any | → `{ username, passwordLoginEnabled, hasPassword, keys: [{ fingerprint, keyType, comment, createdAt, lastUsedAt }] }` |
-| `POST /account/keys` | any | `{ publicKey, comment, ts, nonce, proof }` (§8) → `201`, or `409` if the key belongs to some account (R2) |
-| `DELETE /account/keys/{fingerprint}` | any | → `204`, or `409` if it's the last key and password login is disabled (R4) |
+| `GET /account` | any | → `{ id, username, passwordLoginEnabled, hasPassword, keys: [{ fingerprint, keyType, comment, createdAt, lastUsedAt }] }`. `id` is what a key proof binds to (§8) |
+| `POST /account/keys` | any | `{ publicKey, comment, ts, nonce, proof }` (§8) → `201 { fingerprint, keyType, comment, createdAt, lastUsedAt }`, or `400` for an invalid proof or key, or `409` if the key belongs to some account (R2) |
+| `DELETE /account/keys/{fingerprint}` | any | → `204`, or `404` if the key isn't on the caller's account, or `409` if it's the last key and password login is disabled (R4, phase 6). The fingerprint is percent-encoded: `SHA256%3A…%2F…` |
 | `POST /account/password` | any | `{ currentPassword, newPassword }` → `204`. Rotates the security stamp (R5) |
 | `POST /account/password/disable` | **SSH key only** (R3) | → `204`. Rotates the security stamp (R5) |
 | `POST /account/password/enable` | **SSH key only** | `{ newPassword? }` → `204`. A new password is needed only if the account has none |
@@ -320,7 +330,6 @@ member, is `400`.
 `{ tokenType: "Bearer", accessToken, expiresIn, refreshToken }`.
 
 "any" means either an SSH-signed request (§3) or `Authorization: Bearer <accessToken>`.
-Until phase 5 adds signed requests, it means a bearer token.
 
 Register and login share a fixed-window rate limit per client address
 (`AuthRateLimitPermits` per `AuthRateLimitWindow`, default 10 a minute). Past it they
@@ -373,14 +382,16 @@ Keys are canonical authorities (§4.1):
   }
 }
 ```
-`lastWorkingKey` is written from phase 5 on and left out until then. The access token is
-kept in memory only. Each CLI run starts with a refresh and saves the new refresh token
+`lastWorkingKey` is the agent key that last authenticated to that server (architecture D13).
+An entry may hold only `lastWorkingKey`, for an account used with SSH keys alone; `null`
+members aren't written. The access token is kept in memory only. Each CLI run starts with a refresh and saves the new refresh token
 before using the access token, since the old one is now spent. The client refreshes again
 30 seconds before the access token expires, or once after a `401`, and retries the request
 once. A refused refresh means the session is over: the client says to run `sshpoc login`.
 
-`sshpoc logout` deletes the entry. It's local only: the refresh token isn't revoked on the
-server and stays usable until it expires (7 days). Two clients sharing one session file
+`sshpoc logout` deletes the username and refresh token and keeps `lastWorkingKey`, which is
+no secret; an entry with nothing left is removed. Logout is local only: the refresh token
+isn't revoked on the server and stays usable until it expires (7 days). Two clients sharing one session file
 race for the single-use refresh token, and the loser has to log in again.
 
 ## 8. Adding a key: proof of possession (`sshpoc-enroll-v1`)
@@ -417,6 +428,15 @@ Server checks:
 4. Only RSA keys of at least 2048 bits are accepted, and no DSA keys.
 5. The fingerprint isn't on any account yet (R2). The insert relies on the unique index,
    not just on a check before it.
+
+Responses: `201` with the added key. Every failure of checks 2 and 3 gets the same `400`
+("Invalid proof of possession"), with the reason in the server log; a weak RSA key gets
+`400` "Key too weak"; R2 gets `409`. The nonce is recorded before the signature is
+checked, as in §3.3.
+
+The client (`sshpoc account keys add`) asks the agent to sign this message with the new key,
+so the private key never leaves the agent. The request carrying the proof is authenticated
+as usual: by another key, or by the password session for the first key.
 
 ## 9. End-to-end encrypted chat (`sshpoc-chat-v1`)
 
